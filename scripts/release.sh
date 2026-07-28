@@ -4,13 +4,11 @@ set -euo pipefail
 APP_NAME="Mado-Tray"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_PATH="${ROOT_DIR}/build/bin/${APP_NAME}.app"
-RESOURCES_DIR="${ROOT_DIR}/resources"
+DIST_DIR="${ROOT_DIR}/build/dist"
 GITHUB_API="https://api.github.com"
 GITHUB_UPLOADS="https://uploads.github.com"
 
 GITHUB_TOKEN=""
-CONTENT_HTML_URL=""
-CONTENT_COMMIT_SHA=""
 RELEASE_ID=""
 RELEASE_HTML_URL=""
 ASSET_DOWNLOAD_URL=""
@@ -70,16 +68,14 @@ detect_repo() {
   printf "jonathanhecl/mado-tray\n"
 }
 
-ensure_gitignore_zip_ignore() {
-  local gitignore="${ROOT_DIR}/.gitignore"
-  local line="resources/*.zip"
-  if [[ ! -f "${gitignore}" ]]; then
-    printf "%s\n" "${line}" >"${gitignore}"
+detect_default_branch() {
+  local branch
+  branch="$(git -C "${ROOT_DIR}" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+  if [[ -n "${branch}" && "${branch}" != "HEAD" ]]; then
+    printf "%s\n" "${branch}"
     return
   fi
-  if ! grep -qxF "${line}" "${gitignore}"; then
-    printf "\n%s\n" "${line}" >>"${gitignore}"
-  fi
+  printf "main\n"
 }
 
 # gh_request METHOD URL OUT_FILE [DATA_FILE] [CONTENT_TYPE]
@@ -122,68 +118,21 @@ print("" if current is None else current)
 PY
 }
 
-upload_content() {
-  local repo="$1" version="$2" zip_path="$3"
-  local remote_path="resources/$(basename "${zip_path}")"
-  local api_url="${GITHUB_API}/repos/${repo}/contents/${remote_path}"
-  local body payload code sha=""
-
-  body="$(mktemp)"
-  payload="$(mktemp)"
-
-  code="$(gh_request GET "${api_url}" "${body}")"
-  if [[ "${code}" == "200" ]]; then
-    sha="$(json_get "${body}" sha)"
-  elif [[ "${code}" != "404" ]]; then
-    cat "${body}" >&2 || true
-    rm -f "${body}" "${payload}"
-    fail "Failed to check existing file on GitHub (HTTP ${code})"
-  fi
-
-  python3 - "${zip_path}" "${version}" "${sha}" >"${payload}" <<'PY'
-import base64
-import json
-import sys
-
-zip_path, version, sha = sys.argv[1], sys.argv[2], sys.argv[3]
-with open(zip_path, "rb") as fh:
-    content = base64.b64encode(fh.read()).decode("ascii")
-
-payload = {"message": f"Release Mado-Tray {version}", "content": content}
-if sha:
-    payload["sha"] = sha
-
-print(json.dumps(payload))
-PY
-
-  code="$(gh_request PUT "${api_url}" "${body}" "${payload}")"
-  rm -f "${payload}"
-
-  if [[ "${code}" != "200" && "${code}" != "201" ]]; then
-    cat "${body}" >&2 || true
-    rm -f "${body}"
-    fail "Upload to resources/ failed (HTTP ${code})"
-  fi
-
-  CONTENT_HTML_URL="$(json_get "${body}" content.html_url)"
-  CONTENT_COMMIT_SHA="$(json_get "${body}" commit.sha)"
-  rm -f "${body}"
-}
-
 create_or_get_release() {
-  local repo="$1" version="$2" commit_sha="$3"
+  local repo="$1" version="$2" branch="$3"
   local body payload code
 
   body="$(mktemp)"
   payload="$(mktemp)"
 
-  python3 - "${version}" "${commit_sha}" >"${payload}" <<'PY'
+  python3 - "${version}" "${branch}" >"${payload}" <<'PY'
 import json
 import sys
 
-version, commit = sys.argv[1], sys.argv[2]
-payload = {
+version, branch = sys.argv[1], sys.argv[2]
+print(json.dumps({
     "tag_name": version,
+    "target_commitish": branch,
     "name": f"Mado-Tray {version}",
     "body": (
         f"Mado-Tray {version}\n\n"
@@ -191,18 +140,13 @@ payload = {
     ),
     "draft": False,
     "prerelease": False,
-}
-if commit:
-    payload["target_commitish"] = commit
-
-print(json.dumps(payload))
+}))
 PY
 
   code="$(gh_request POST "${GITHUB_API}/repos/${repo}/releases" "${body}" "${payload}")"
   rm -f "${payload}"
 
   if [[ "${code}" != "201" ]]; then
-    # A release for this tag may already exist; reuse it.
     code="$(gh_request GET "${GITHUB_API}/repos/${repo}/releases/tags/${version}" "${body}")"
     if [[ "${code}" != "200" ]]; then
       cat "${body}" >&2 || true
@@ -269,13 +213,12 @@ require_command python3
 
 VERSION="$(resolve_version "${1:-}")"
 ZIP_NAME="${APP_NAME}-${VERSION}.zip"
-ZIP_PATH="${RESOURCES_DIR}/${ZIP_NAME}"
+ZIP_PATH="${DIST_DIR}/${ZIP_NAME}"
 REPO="$(detect_repo)"
+BRANCH="$(detect_default_branch)"
 
-log "Release ${APP_NAME} ${VERSION} -> ${REPO}"
+log "Release ${APP_NAME} ${VERSION} -> ${REPO} (${BRANCH})"
 prompt_token
-
-ensure_gitignore_zip_ignore
 
 log "Building app"
 bash "${ROOT_DIR}/scripts/build-app.sh"
@@ -283,22 +226,18 @@ bash "${ROOT_DIR}/scripts/build-app.sh"
 [[ -d "${APP_PATH}" ]] || fail "App bundle not found at ${APP_PATH}"
 
 log "Creating zip"
-mkdir -p "${RESOURCES_DIR}"
+mkdir -p "${DIST_DIR}"
 rm -f "${ZIP_PATH}"
 ditto -c -k --sequesterRsrc --keepParent "${APP_PATH}" "${ZIP_PATH}"
 [[ -f "${ZIP_PATH}" ]] || fail "Zip was not created at ${ZIP_PATH}"
 
-log "Uploading to GitHub resources/"
-upload_content "${REPO}" "${VERSION}" "${ZIP_PATH}"
-
 log "Creating tag and release ${VERSION}"
-create_or_get_release "${REPO}" "${VERSION}" "${CONTENT_COMMIT_SHA}"
+create_or_get_release "${REPO}" "${VERSION}" "${BRANCH}"
 
 log "Uploading release asset"
 upload_release_asset "${REPO}" "${RELEASE_ID}" "${ZIP_PATH}"
 
 log "Release complete"
-printf "Local zip:  %s\n" "${ZIP_PATH}"
-printf "resources/: %s\n" "${CONTENT_HTML_URL}"
-printf "Release:    %s\n" "${RELEASE_HTML_URL}"
-printf "Download:   %s\n" "${ASSET_DOWNLOAD_URL}"
+printf "Local zip: %s\n" "${ZIP_PATH}"
+printf "Release:   %s\n" "${RELEASE_HTML_URL}"
+printf "Download:  %s\n" "${ASSET_DOWNLOAD_URL}"

@@ -34,9 +34,9 @@ pnpm-debug.log*
 
 # Build output
 build/bin/
+build/dist/
 *.app
 *.dmg
-resources/*.zip
 
 # env file
 .env
