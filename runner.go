@@ -110,6 +110,36 @@ end if`, escapeAppleScriptString(terminalTitlePrefix))
 	return nil
 }
 
+func CloseMadoTerminalsByTitle(title string) error {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return nil
+	}
+
+	appleScript := fmt.Sprintf(`if application "Terminal" is running then
+	tell application "Terminal"
+		repeat with windowIndex from (count of windows) to 1 by -1
+			set terminalWindow to window windowIndex
+			repeat with tabIndex from (count of tabs of terminalWindow) to 1 by -1
+				set terminalTab to tab tabIndex of terminalWindow
+				try
+					if custom title of terminalTab is equal to "%s" then
+						close terminalTab
+					end if
+				end try
+			end repeat
+		end repeat
+	end tell
+end if`, escapeAppleScriptString(title))
+
+	cmd := exec.Command("osascript", "-e", appleScript)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("closing Mado-Tray terminal %q: %w: %s", title, err, strings.TrimSpace(string(output)))
+	}
+
+	return nil
+}
+
 func buildTerminalCommand(scriptPath string) (string, error) {
 	parts, err := splitShellWords(scriptPath)
 	if err != nil {

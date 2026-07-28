@@ -113,7 +113,12 @@ func (a *App) RunScript(id string) error {
 		return err
 	}
 
-	if err := RunInVisibleTerminal(ScriptCommand(script.Path, script.Args), madoTerminalTitle(script.ID)); err != nil {
+	title := madoTerminalTitle(script.ID)
+	if err := CloseMadoTerminalsByTitle(title); err != nil {
+		log.Printf("could not close previous terminal for %s: %v", script.Name, err)
+	}
+
+	if err := RunInVisibleTerminal(ScriptCommand(script.Path, script.Args), title); err != nil {
 		return err
 	}
 
