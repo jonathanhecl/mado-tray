@@ -7,8 +7,14 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
+)
+
+const (
+	autoRunInitialDelay = 4 * time.Second
+	autoRunScriptGap    = 400 * time.Millisecond
 )
 
 type App struct {
@@ -47,24 +53,42 @@ func (a *App) startup(ctx context.Context) {
 		return
 	}
 
-	if err := CloseAllMadoTerminals(); err != nil {
+	go a.runAutoStartScripts(scripts)
+}
+
+func (a *App) runAutoStartScripts(scripts []Script) {
+	active := make([]Script, 0, len(scripts))
+	for _, script := range scripts {
+		if script.IsActive {
+			active = append(active, script)
+		}
+	}
+	if len(active) == 0 {
+		log.Printf("autorun: no active scripts")
+		return
+	}
+
+	log.Printf("autorun: waiting %s before launching %d script(s)", autoRunInitialDelay, len(active))
+	time.Sleep(autoRunInitialDelay)
+
+	if err := CloseAllMadoTerminalsWithRetry(); err != nil {
 		log.Printf("could not close previous Mado-Tray terminals: %v", err)
 	}
 
-	for _, script := range scripts {
-		if !script.IsActive {
-			continue
+	for index, script := range active {
+		log.Printf("autorun: launching %d/%d: %s", index+1, len(active), script.Name)
+		command := ScriptCommand(script.Path, script.Args)
+		title := madoTerminalTitle(script.ID)
+		if err := RunInVisibleTerminalWithRetry(command, title, script.Name); err != nil {
+			log.Printf("could not run %s: %v", script.Name, err)
 		}
 
-		current := script
-		go func() {
-			command := ScriptCommand(current.Path, current.Args)
-			title := madoTerminalTitle(current.ID)
-			if err := RunInVisibleTerminal(command, title); err != nil {
-				log.Printf("could not run %s: %v", current.Name, err)
-			}
-		}()
+		if index < len(active)-1 {
+			time.Sleep(autoRunScriptGap)
+		}
 	}
+
+	log.Printf("autorun finished")
 }
 
 func (a *App) domReady(ctx context.Context) {

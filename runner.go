@@ -2,13 +2,21 @@ package main
 
 import (
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
-const terminalTitlePrefix = "Mado-Tray"
+const (
+	terminalTitlePrefix      = "Mado-Tray"
+	terminalRetryAttempts    = 5
+	terminalRetryBackoff     = 1500 * time.Millisecond
+	closeTerminalRetries     = 3
+	closeTerminalRetryWait   = 1 * time.Second
+)
 
 func madoTerminalTitle(scriptID string) string {
 	id := strings.TrimSpace(scriptID)
@@ -58,9 +66,29 @@ return found`, escapeAppleScriptString(prefix))
 	return running, nil
 }
 
+func EnsureTerminalRunning() error {
+	appleScript := `tell application "Terminal"
+	if not running then
+		launch
+	end if
+	repeat 20 times
+		if running then exit repeat
+		delay 0.25
+	end repeat
+	if not running then error "Terminal.app did not become ready"
+end tell`
+
+	cmd := exec.Command("osascript", "-e", appleScript)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("launching Terminal.app: %w: %s", err, strings.TrimSpace(string(output)))
+	}
+
+	return nil
+}
+
 func RunInVisibleTerminal(scriptPath, title string) error {
 	if strings.TrimSpace(scriptPath) == "" {
-		return fmt.Errorf("la ruta del script está vacía")
+		return fmt.Errorf("script path is empty")
 	}
 
 	if strings.TrimSpace(title) == "" {
@@ -71,6 +99,11 @@ func RunInVisibleTerminal(scriptPath, title string) error {
 	if err != nil {
 		return err
 	}
+
+	if err := EnsureTerminalRunning(); err != nil {
+		return err
+	}
+
 	appleScript := fmt.Sprintf(`tell application "Terminal"
 	set madoTab to do script "%s"
 	set custom title of madoTab to "%s"
@@ -78,10 +111,26 @@ end tell`, escapeAppleScriptString(command), escapeAppleScriptString(title))
 
 	cmd := exec.Command("osascript", "-e", appleScript)
 	if output, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("abriendo Terminal.app: %w: %s", err, strings.TrimSpace(string(output)))
+		return fmt.Errorf("opening Terminal.app: %w: %s", err, strings.TrimSpace(string(output)))
 	}
 
 	return nil
+}
+
+func RunInVisibleTerminalWithRetry(scriptPath, title, label string) error {
+	var lastErr error
+	for attempt := 1; attempt <= terminalRetryAttempts; attempt++ {
+		err := RunInVisibleTerminal(scriptPath, title)
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+		if attempt < terminalRetryAttempts {
+			log.Printf("autorun: retry %d/%d for %s: %v", attempt, terminalRetryAttempts, label, err)
+			time.Sleep(terminalRetryBackoff)
+		}
+	}
+	return lastErr
 }
 
 func CloseAllMadoTerminals() error {
@@ -108,6 +157,21 @@ end if`, escapeAppleScriptString(terminalTitlePrefix))
 	}
 
 	return nil
+}
+
+func CloseAllMadoTerminalsWithRetry() error {
+	var lastErr error
+	for attempt := 1; attempt <= closeTerminalRetries; attempt++ {
+		err := CloseAllMadoTerminals()
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+		if attempt < closeTerminalRetries {
+			time.Sleep(closeTerminalRetryWait)
+		}
+	}
+	return lastErr
 }
 
 func CloseMadoTerminalsByTitle(title string) error {
