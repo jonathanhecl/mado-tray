@@ -18,33 +18,6 @@ func madoTerminalTitle(scriptID string) string {
 	return fmt.Sprintf("%s: %s", terminalTitlePrefix, id)
 }
 
-func IsMadoTerminalOpen(title string) (bool, error) {
-	appleScript := fmt.Sprintf(`set found to false
-if application "Terminal" is running then
-	tell application "Terminal"
-		repeat with terminalWindow in windows
-			repeat with terminalTab in tabs of terminalWindow
-				try
-					if custom title of terminalTab is equal to "%s" then
-						set found to true
-						exit repeat
-					end if
-				end try
-			end repeat
-			if found then exit repeat
-		end repeat
-	end tell
-end if
-return found`, escapeAppleScriptString(title))
-
-	output, err := exec.Command("osascript", "-e", appleScript).Output()
-	if err != nil {
-		return false, fmt.Errorf("consultando Terminal.app: %w", err)
-	}
-
-	return strings.TrimSpace(string(output)) == "true", nil
-}
-
 func GetRunningMadoScriptIDs() (map[string]bool, error) {
 	prefix := terminalTitlePrefix + ": "
 	appleScript := fmt.Sprintf(`set found to ""
@@ -111,7 +84,7 @@ end tell`, escapeAppleScriptString(command), escapeAppleScriptString(title))
 	return nil
 }
 
-func CloseInactiveMadoTerminals() error {
+func CloseAllMadoTerminals() error {
 	appleScript := fmt.Sprintf(`if application "Terminal" is running then
 	tell application "Terminal"
 		repeat with windowIndex from (count of windows) to 1 by -1
@@ -120,7 +93,7 @@ func CloseInactiveMadoTerminals() error {
 				set terminalTab to tab tabIndex of terminalWindow
 				try
 					set tabTitle to custom title of terminalTab
-					if tabTitle starts with "%s" and busy of terminalTab is false then
+					if tabTitle starts with "%s" then
 						close terminalTab
 					end if
 				end try
@@ -131,7 +104,7 @@ end if`, escapeAppleScriptString(terminalTitlePrefix))
 
 	cmd := exec.Command("osascript", "-e", appleScript)
 	if output, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("cerrando terminales inactivas: %w: %s", err, strings.TrimSpace(string(output)))
+		return fmt.Errorf("closing Mado-Tray terminals: %w: %s", err, strings.TrimSpace(string(output)))
 	}
 
 	return nil

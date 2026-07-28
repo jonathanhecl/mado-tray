@@ -47,8 +47,8 @@ func (a *App) startup(ctx context.Context) {
 		return
 	}
 
-	if err := CloseInactiveMadoTerminals(); err != nil {
-		log.Printf("could not close inactive Mado-Tray terminals: %v", err)
+	if err := CloseAllMadoTerminals(); err != nil {
+		log.Printf("could not close previous Mado-Tray terminals: %v", err)
 	}
 
 	for _, script := range scripts {
@@ -58,16 +58,8 @@ func (a *App) startup(ctx context.Context) {
 
 		current := script
 		go func() {
-			title := madoTerminalTitle(current.ID)
-			open, err := IsMadoTerminalOpen(title)
-			if err != nil {
-				log.Printf("could not check terminal for %s: %v", current.Name, err)
-			} else if open {
-				log.Printf("terminal already open for %s, skipping automatic startup", current.Name)
-				return
-			}
-
 			command := ScriptCommand(current.Path, current.Args)
+			title := madoTerminalTitle(current.ID)
 			if err := RunInVisibleTerminal(command, title); err != nil {
 				log.Printf("could not run %s: %v", current.Name, err)
 			}
