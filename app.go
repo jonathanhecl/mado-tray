@@ -20,6 +20,7 @@ const (
 type App struct {
 	ctx     context.Context
 	store   *ConfigStore
+	watcher *HotReloadWatcher
 	mu      sync.Mutex
 	visible bool
 	locale  string
@@ -31,11 +32,14 @@ func NewApp() (*App, error) {
 		return nil, err
 	}
 
-	return &App{
+	app := &App{
 		store:   store,
 		visible: true,
 		locale:  "en",
-	}, nil
+	}
+	app.watcher = NewHotReloadWatcher(app)
+
+	return app, nil
 }
 
 func (a *App) startup(ctx context.Context) {
@@ -46,6 +50,8 @@ func (a *App) startup(ctx context.Context) {
 	initTray(a)
 	showTrayIcon()
 	a.SetLocale(preferredLocale())
+
+	a.watcher.Start(ctx)
 
 	scripts, err := a.store.LoadConfig()
 	if err != nil {
@@ -77,6 +83,7 @@ func (a *App) runAutoStartScripts(scripts []Script) {
 
 	for index, script := range active {
 		log.Printf("autorun: launching %d/%d: %s", index+1, len(active), script.Name)
+		a.watcher.RecordScriptState(script)
 		command := ScriptCommand(script.Path, script.Args)
 		title := madoTerminalTitle(script.ID)
 		if err := RunInVisibleTerminalWithRetry(command, title, script.Name); err != nil {
@@ -115,20 +122,46 @@ func (a *App) GetScripts() ([]Script, error) {
 	return a.store.LoadConfig()
 }
 
+func (a *App) GetHotReload() (bool, error) {
+	return a.store.GetHotReload()
+}
+
+func (a *App) SetHotReload(enabled bool) (bool, error) {
+	val, err := a.store.SetHotReload(enabled)
+	if err == nil && enabled {
+		a.watcher.refreshBaselines()
+	}
+	return val, err
+}
+
 func (a *App) ToggleScript(id string, isActive bool) ([]Script, error) {
 	return a.store.ToggleScript(id, isActive)
 }
 
 func (a *App) AddScript(input ScriptInput) ([]Script, error) {
-	return a.store.AddScript(input)
+	scripts, err := a.store.AddScript(input)
+	if err == nil {
+		a.watcher.refreshBaselines()
+	}
+	return scripts, err
 }
 
 func (a *App) UpdateScript(id string, input ScriptInput) ([]Script, error) {
-	return a.store.UpdateScript(id, input)
+	scripts, err := a.store.UpdateScript(id, input)
+	if err == nil {
+		if script, err := a.store.FindScript(id); err == nil {
+			a.watcher.RecordScriptState(script)
+		}
+	}
+	return scripts, err
 }
 
 func (a *App) DeleteScript(id string) ([]Script, error) {
-	return a.store.DeleteScript(id)
+	scripts, err := a.store.DeleteScript(id)
+	if err == nil {
+		a.watcher.RemoveScript(id)
+	}
+	return scripts, err
 }
 
 func (a *App) RunScript(id string) error {
@@ -136,6 +169,8 @@ func (a *App) RunScript(id string) error {
 	if err != nil {
 		return err
 	}
+
+	a.watcher.RecordScriptState(script)
 
 	title := madoTerminalTitle(script.ID)
 	if err := CloseMadoTerminalsByTitle(title); err != nil {

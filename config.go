@@ -36,6 +36,11 @@ type ScriptRunningStatus struct {
 	Running bool   `json:"running"`
 }
 
+type AppConfig struct {
+	HotReload bool     `json:"hot_reload"`
+	Scripts   []Script `json:"scripts"`
+}
+
 type ConfigStore struct {
 	mu   sync.Mutex
 	path string
@@ -58,29 +63,75 @@ func (s *ConfigStore) LoadConfig() ([]Script, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	return s.loadConfigLocked()
+	cfg, err := s.loadConfigLocked()
+	if err != nil {
+		return nil, err
+	}
+	return cfg.Scripts, nil
+}
+
+func (s *ConfigStore) GetAppConfig() (AppConfig, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	cfg, err := s.loadConfigLocked()
+	if err != nil {
+		return AppConfig{}, err
+	}
+	return *cfg, nil
+}
+
+func (s *ConfigStore) GetHotReload() (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	cfg, err := s.loadConfigLocked()
+	if err != nil {
+		return false, err
+	}
+	return cfg.HotReload, nil
+}
+
+func (s *ConfigStore) SetHotReload(enabled bool) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	cfg, err := s.loadConfigLocked()
+	if err != nil {
+		return false, err
+	}
+	cfg.HotReload = enabled
+	if err := s.saveConfigLocked(cfg); err != nil {
+		return false, err
+	}
+	return cfg.HotReload, nil
 }
 
 func (s *ConfigStore) SaveConfig(scripts []Script) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	return s.saveConfigLocked(scripts)
+	cfg, err := s.loadConfigLocked()
+	if err != nil {
+		return err
+	}
+	cfg.Scripts = scripts
+	return s.saveConfigLocked(cfg)
 }
 
 func (s *ConfigStore) ToggleScript(id string, isActive bool) ([]Script, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	scripts, err := s.loadConfigLocked()
+	cfg, err := s.loadConfigLocked()
 	if err != nil {
 		return nil, err
 	}
 
-	for index := range scripts {
-		if scripts[index].ID == id {
-			scripts[index].IsActive = isActive
-			return scripts, s.saveConfigLocked(scripts)
+	for index := range cfg.Scripts {
+		if cfg.Scripts[index].ID == id {
+			cfg.Scripts[index].IsActive = isActive
+			return cfg.Scripts, s.saveConfigLocked(cfg)
 		}
 	}
 
@@ -96,15 +147,15 @@ func (s *ConfigStore) AddScript(input ScriptInput) ([]Script, error) {
 		return nil, err
 	}
 
-	scripts, err := s.loadConfigLocked()
+	cfg, err := s.loadConfigLocked()
 	if err != nil {
 		return nil, err
 	}
 
-	script.ID = nextScriptID(scripts, script.Name)
-	scripts = append(scripts, script)
+	script.ID = nextScriptID(cfg.Scripts, script.Name)
+	cfg.Scripts = append(cfg.Scripts, script)
 
-	return scripts, s.saveConfigLocked(scripts)
+	return cfg.Scripts, s.saveConfigLocked(cfg)
 }
 
 func (s *ConfigStore) UpdateScript(id string, input ScriptInput) ([]Script, error) {
@@ -116,16 +167,16 @@ func (s *ConfigStore) UpdateScript(id string, input ScriptInput) ([]Script, erro
 		return nil, err
 	}
 
-	scripts, err := s.loadConfigLocked()
+	cfg, err := s.loadConfigLocked()
 	if err != nil {
 		return nil, err
 	}
 
-	for index := range scripts {
-		if scripts[index].ID == id {
+	for index := range cfg.Scripts {
+		if cfg.Scripts[index].ID == id {
 			updated.ID = id
-			scripts[index] = updated
-			return scripts, s.saveConfigLocked(scripts)
+			cfg.Scripts[index] = updated
+			return cfg.Scripts, s.saveConfigLocked(cfg)
 		}
 	}
 
@@ -136,15 +187,15 @@ func (s *ConfigStore) DeleteScript(id string) ([]Script, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	scripts, err := s.loadConfigLocked()
+	cfg, err := s.loadConfigLocked()
 	if err != nil {
 		return nil, err
 	}
 
-	for index := range scripts {
-		if scripts[index].ID == id {
-			scripts = append(scripts[:index], scripts[index+1:]...)
-			return scripts, s.saveConfigLocked(scripts)
+	for index := range cfg.Scripts {
+		if cfg.Scripts[index].ID == id {
+			cfg.Scripts = append(cfg.Scripts[:index], cfg.Scripts[index+1:]...)
+			return cfg.Scripts, s.saveConfigLocked(cfg)
 		}
 	}
 
@@ -155,12 +206,12 @@ func (s *ConfigStore) FindScript(id string) (Script, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	scripts, err := s.loadConfigLocked()
+	cfg, err := s.loadConfigLocked()
 	if err != nil {
 		return Script{}, err
 	}
 
-	for _, script := range scripts {
+	for _, script := range cfg.Scripts {
 		if script.ID == id {
 			return script, nil
 		}
@@ -169,7 +220,7 @@ func (s *ConfigStore) FindScript(id string) (Script, error) {
 	return Script{}, fmt.Errorf("no existe un script con id %q", id)
 }
 
-func (s *ConfigStore) loadConfigLocked() ([]Script, error) {
+func (s *ConfigStore) loadConfigLocked() (*AppConfig, error) {
 	if err := ensureConfigFile(s.path); err != nil {
 		return nil, err
 	}
@@ -179,20 +230,31 @@ func (s *ConfigStore) loadConfigLocked() ([]Script, error) {
 		return nil, fmt.Errorf("leyendo configuración: %w", err)
 	}
 
-	var scripts []Script
-	if err := json.Unmarshal(raw, &scripts); err != nil {
-		return nil, fmt.Errorf("el archivo %s no contiene una lista JSON válida: %w", s.path, err)
+	trimmed := strings.TrimSpace(string(raw))
+	var config AppConfig
+
+	if strings.HasPrefix(trimmed, "[") {
+		var scripts []Script
+		if err := json.Unmarshal([]byte(trimmed), &scripts); err != nil {
+			return nil, fmt.Errorf("el archivo %s no contiene una lista JSON válida: %w", s.path, err)
+		}
+		config.HotReload = false
+		config.Scripts = scripts
+	} else {
+		if err := json.Unmarshal([]byte(trimmed), &config); err != nil {
+			return nil, fmt.Errorf("el archivo %s no contiene una configuración JSON válida: %w", s.path, err)
+		}
 	}
 
-	for i := range scripts {
-		scripts[i] = normalizeScript(scripts[i])
+	for i := range config.Scripts {
+		config.Scripts[i] = normalizeScript(config.Scripts[i])
 	}
 
-	return scripts, nil
+	return &config, nil
 }
 
-func (s *ConfigStore) saveConfigLocked(scripts []Script) error {
-	raw, err := json.MarshalIndent(scripts, "", "  ")
+func (s *ConfigStore) saveConfigLocked(config *AppConfig) error {
+	raw, err := json.MarshalIndent(config, "", "  ")
 	if err != nil {
 		return fmt.Errorf("serializando configuración: %w", err)
 	}
@@ -219,7 +281,7 @@ func ensureConfigFile(path string) error {
 		return fmt.Errorf("creando carpeta de configuración: %w", err)
 	}
 
-	raw, err := json.MarshalIndent(defaultScripts(), "", "  ")
+	raw, err := json.MarshalIndent(defaultAppConfig(), "", "  ")
 	if err != nil {
 		return fmt.Errorf("creando configuración inicial: %w", err)
 	}
@@ -238,6 +300,13 @@ func defaultConfigPath() (string, error) {
 	}
 
 	return filepath.Join(configRoot, appConfigDirName, appConfigFileName), nil
+}
+
+func defaultAppConfig() AppConfig {
+	return AppConfig{
+		HotReload: false,
+		Scripts:   defaultScripts(),
+	}
 }
 
 func defaultScripts() []Script {
