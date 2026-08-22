@@ -35,6 +35,8 @@ pnpm-debug.log*
 # Build output
 build/bin/
 build/dist/
+releases/
+release/
 *.app
 *.dmg
 
