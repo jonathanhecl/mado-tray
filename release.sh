@@ -216,7 +216,8 @@ log "5) Creando tag, haciendo push y subiendo release a GitHub"
 log "Creando tag local ${VERSION}"
 git tag -a "${VERSION}" -m "Release ${VERSION}"
 
-log "Haciendo push del tag ${VERSION} a origin"
+log "Haciendo push de la rama ${BRANCH} y tag ${VERSION} a origin"
+git push origin "${BRANCH}"
 git push origin "${VERSION}"
 
 log "Creando Release en GitHub"
