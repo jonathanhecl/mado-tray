@@ -52,5 +52,20 @@ fi
 
 log "Compilación exitosa 🎉"
 printf "\nApp generada en: \033[1;32m%s\033[0m\n" "${APP_PATH}"
-printf "\nPara ejecutarla directamente:\n"
-printf "  open \"%s\"\n\n" "${APP_PATH}"
+
+if [ -t 0 ]; then
+  printf "\n"
+  read -r -p "¿Deseas ejecutar Mado-Tray ahora mismo? [y/*]: " response
+  case "${response}" in
+    [yY]|[yY][eE][sS]|[sS]|[sS][iI])
+      log "Iniciando Mado-Tray..."
+      open "${APP_PATH}"
+      ;;
+    *)
+      printf "Terminado.\n\n"
+      ;;
+  esac
+else
+  printf "\nPara ejecutarla directamente:\n"
+  printf "  open \"%s\"\n\n" "${APP_PATH}"
+fi
