@@ -199,27 +199,18 @@ This keeps Mado-Tray out of the Dock and makes it live primarily in the menu bar
 
 ## Publishing on GitHub
 
-Suggested release checklist:
-
-1. Run `npm install` and `go mod tidy`.
-2. Run `npm run build`.
-3. Run `wails build`.
-4. Open `build/bin/Mado-Tray.app` and test:
-   - `config.json` loading;
-   - process toggles;
-   - **Browse**, **Path**, and **Arguments** fields;
-   - **Run now** button;
-   - **Open at macOS startup** option;
-   - **Hot reload** option;
-   - menu bar menu and icon.
-5. Create a tag, for example:
+You can publish a release directly using:
 
 ```sh
-git tag v0.1.0
-git push origin v0.1.0
+./release.sh
 ```
 
-6. Create a GitHub release and attach the packaged app or a `.dmg` if you decide to distribute it that way.
+The script will guide you step by step:
+1. Displays the latest created git tag.
+2. Prompts for the new version/tag (e.g. `v1.0.3`) and your GitHub token.
+3. Compiles the app and packages it into `releases/Mado-Tray-<version>.zip`.
+4. Asks for confirmation before publishing.
+5. Creates the git tag, pushes it to `origin`, creates the GitHub Release, and uploads the `.zip` binary asset.
 
 ## Structure
 
@@ -232,6 +223,8 @@ git push origin v0.1.0
 ├── startup.go             # macOS login item support
 ├── tray_darwin.m          # Menu bar icon and native menu
 ├── main.go                # Wails, window, and menu bar setup
+├── build.sh               # Quick local build script
+├── release.sh             # GitHub release automation script
 ├── build/
 │   ├── appicon.png        # App icon source (shoji window)
 │   └── darwin/Info.plist
