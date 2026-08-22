@@ -18,6 +18,10 @@ export function EnableStartup() {
   return window['go']['main']['App']['EnableStartup']();
 }
 
+export function GetHotReload() {
+  return window['go']['main']['App']['GetHotReload']();
+}
+
 export function GetScriptRunningStatus() {
   return window['go']['main']['App']['GetScriptRunningStatus']();
 }
@@ -48,6 +52,10 @@ export function Quit() {
 
 export function RunScript(arg1) {
   return window['go']['main']['App']['RunScript'](arg1);
+}
+
+export function SetHotReload(arg1) {
+  return window['go']['main']['App']['SetHotReload'](arg1);
 }
 
 export function SetLocale(arg1) {

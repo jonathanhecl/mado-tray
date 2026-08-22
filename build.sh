@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Asegurar que las rutas de Go y binarios locales estén disponibles
+export PATH="$PATH:$HOME/go/bin:/usr/local/go/bin:/opt/homebrew/bin"
+
+APP_NAME="Mado-Tray"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+APP_PATH="${ROOT_DIR}/build/bin/${APP_NAME}.app"
+
+log() {
+  printf "\n\033[1;34m==>\033[0m \033[1m%s\033[0m\n" "$1"
+}
+
+error() {
+  printf "\n\033[1;31mError:\033[0m %s\n" "$1" >&2
+}
+
+require_command() {
+  if ! command -v "$1" >/dev/null 2>&1; then
+    error "No se encontró el comando: $1"
+    if [ "$1" = "wails" ]; then
+      printf "Puedes instalarlo ejecutando:\n  go install github.com/wailsapp/wails/v2/cmd/wails@latest\n\n"
+    fi
+    exit 1
+  fi
+}
+
+cd "${ROOT_DIR}"
+
+require_command go
+require_command npm
+require_command wails
+
+log "Instalando dependencias de frontend"
+if [ ! -d "node_modules" ]; then
+  npm install
+else
+  npm install --prefer-offline --no-audit
+fi
+
+log "Compilando frontend (Vite + TypeScript)"
+npm run build
+
+log "Compilando aplicación con Wails (${APP_NAME}.app)"
+wails build "$@"
+
+if [[ ! -d "${APP_PATH}" ]]; then
+  error "La compilación finalizó pero no se encontró la app en: ${APP_PATH}"
+  exit 1
+fi
+
+log "Compilación exitosa 🎉"
+printf "\nApp generada en: \033[1;32m%s\033[0m\n" "${APP_PATH}"
+printf "\nPara ejecutarla directamente:\n"
+printf "  open \"%s\"\n\n" "${APP_PATH}"

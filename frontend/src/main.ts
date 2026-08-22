@@ -7,6 +7,7 @@ type BackendMethod =
   | "DeleteScript"
   | "DisableStartup"
   | "EnableStartup"
+  | "GetHotReload"
   | "GetScriptRunningStatus"
   | "GetScripts"
   | "GetStartupStatus"
@@ -14,6 +15,7 @@ type BackendMethod =
   | "IsWindowVisible"
   | "PickScriptPath"
   | "RunScript"
+  | "SetHotReload"
   | "SetLocale"
   | "ToggleScript"
   | "UpdateScript";
@@ -27,6 +29,8 @@ type ScriptForm = {
 type State = {
   scripts: main.Script[];
   startup: main.StartupStatus | null;
+  hotReload: boolean;
+  hotReloadBusy: boolean;
   locale: Locale;
   form: ScriptForm;
   editingId: string | null;
@@ -60,6 +64,10 @@ const dictionaries: Record<Locale, Dictionary> = {
     empty: "No hay procesos configurados todavía.",
     enabledAtStartup: "Mado-Tray ya está registrado como ítem de inicio.",
     hideWindow: "Ocultar ventana",
+    hotReload: "Hot reload (recarga automática)",
+    hotReloadDesc: "Cierra y reinicia la consola si el script o binario se modifica (revisa cada 10s).",
+    hotReloadDisabled: "Hot reload desactivado.",
+    hotReloadEnabled: "Hot reload activado.",
     language: "Idioma",
     loading: "Cargando configuración...",
     macStartup: "Abrir al iniciar macOS",
@@ -103,6 +111,10 @@ const dictionaries: Record<Locale, Dictionary> = {
     empty: "No processes configured yet.",
     enabledAtStartup: "Mado-Tray is already registered as a login item.",
     hideWindow: "Hide window",
+    hotReload: "Hot reload",
+    hotReloadDesc: "Restart console if script or binary file is modified (checked every 10s).",
+    hotReloadDisabled: "Hot reload disabled.",
+    hotReloadEnabled: "Hot reload enabled.",
     language: "Language",
     loading: "Loading configuration...",
     macStartup: "Open at macOS startup",
@@ -136,6 +148,8 @@ const dictionaries: Record<Locale, Dictionary> = {
 const state: State = {
   scripts: [],
   startup: null,
+  hotReload: false,
+  hotReloadBusy: false,
   locale: loadLocale(),
   form: emptyForm(),
   editingId: null,
@@ -176,16 +190,19 @@ async function load(): Promise<void> {
   }
 
   try {
-    const [scripts, startup] = await Promise.all([
+    const [scripts, startup, hotReload] = await Promise.all([
       callBackend<main.Script[]>("GetScripts"),
-      callBackend<main.StartupStatus>("GetStartupStatus")
+      callBackend<main.StartupStatus>("GetStartupStatus"),
+      callBackend<boolean>("GetHotReload")
     ]);
     state.scripts = Array.isArray(scripts) ? scripts : [];
     state.startup = startup;
+    state.hotReload = typeof hotReload === "boolean" ? hotReload : false;
   } catch (error) {
     if (isBackendUnavailable(error)) {
       state.scripts = [];
       state.startup = unavailableStartupStatus();
+      state.hotReload = false;
     } else {
       state.error = errorMessage(error);
     }
@@ -341,6 +358,22 @@ function renderOptionsModal(): string {
                 data-action="toggle-startup"
                 ${state.startup?.enabled ? "checked" : ""}
                 ${state.startupBusy || !state.startup?.available ? "disabled" : ""}
+              />
+              <span></span>
+            </label>
+          </div>
+
+          <div class="settings-row">
+            <div>
+              <h3>${t("hotReload")}</h3>
+              <p>${t("hotReloadDesc")}</p>
+            </div>
+            <label class="switch">
+              <input
+                type="checkbox"
+                data-action="toggle-hot-reload"
+                ${state.hotReload ? "checked" : ""}
+                ${state.hotReloadBusy ? "disabled" : ""}
               />
               <span></span>
             </label>
@@ -633,6 +666,10 @@ appRoot.addEventListener("change", async (event) => {
     await toggleStartup(input.checked);
   }
 
+  if (action === "toggle-hot-reload") {
+    await toggleHotReload(input.checked);
+  }
+
   if (action === "change-locale") {
     const locale = input.value === "en" ? "en" : "es";
     state.locale = locale;
@@ -841,6 +878,24 @@ async function toggleStartup(enabled: boolean): Promise<void> {
     state.startup = await callBackend<main.StartupStatus>("GetStartupStatus");
   } finally {
     state.startupBusy = false;
+    render();
+  }
+}
+
+async function toggleHotReload(enabled: boolean): Promise<void> {
+  state.hotReloadBusy = true;
+  state.error = "";
+  state.notice = "";
+  render();
+
+  try {
+    state.hotReload = await callBackend<boolean>("SetHotReload", enabled);
+    state.notice = enabled ? t("hotReloadEnabled") : t("hotReloadDisabled");
+  } catch (error) {
+    state.error = errorMessage(error);
+    state.hotReload = await callBackend<boolean>("GetHotReload");
+  } finally {
+    state.hotReloadBusy = false;
     render();
   }
 }

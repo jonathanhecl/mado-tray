@@ -158,6 +158,12 @@ For this to work correctly:
 
 If you move the `.app` after registering it, disable and enable the switch again.
 
+## Hot Reload
+
+From the UI, open **Options** (⚙) and use the **Hot reload** switch.
+
+When enabled, Mado-Tray checks the scripts and binary files of currently running processes every 10 seconds. If any file is updated or recompiled on disk, Mado-Tray automatically closes the active Terminal.app console for that process and restarts it with the configured arguments.
+
 ## Build
 
 Build the app:
@@ -204,6 +210,7 @@ Suggested release checklist:
    - **Browse**, **Path**, and **Arguments** fields;
    - **Run now** button;
    - **Open at macOS startup** option;
+   - **Hot reload** option;
    - menu bar menu and icon.
 5. Create a tag, for example:
 
@@ -220,6 +227,7 @@ git push origin v0.1.0
 .
 ├── app.go                 # Methods exposed to Wails
 ├── config.go              # config.json read/write logic
+├── hotreload.go           # Hot reload watcher (10s file checker & restarter)
 ├── runner.go              # Visible execution in Terminal.app
 ├── startup.go             # macOS login item support
 ├── tray_darwin.m          # Menu bar icon and native menu
