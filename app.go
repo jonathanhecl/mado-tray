@@ -77,6 +77,12 @@ func (a *App) runAutoStartScripts(scripts []Script) {
 	log.Printf("autorun: waiting %s before launching %d script(s)", autoRunInitialDelay, len(active))
 	time.Sleep(autoRunInitialDelay)
 
+	for _, script := range active {
+		if err := KillScriptProcesses(resolveScriptTargetFile(script)); err != nil {
+			log.Printf("could not stop previous process for %s: %v", script.Name, err)
+		}
+	}
+
 	if err := CloseAllMadoTerminalsWithRetry(); err != nil {
 		log.Printf("could not close previous Mado-Tray terminals: %v", err)
 	}
@@ -173,6 +179,12 @@ func (a *App) RunScript(id string) error {
 	a.watcher.RecordScriptState(script)
 
 	title := madoTerminalTitle(script.ID)
+	if err := KillScriptProcesses(resolveScriptTargetFile(script)); err != nil {
+		log.Printf("could not stop previous process for %s: %v", script.Name, err)
+	}
+	if err := waitMadoTabIdle(title, tabIdleTimeout); err != nil {
+		log.Printf("could not settle previous terminal for %s: %v", script.Name, err)
+	}
 	if err := CloseMadoTerminalsByTitle(title); err != nil {
 		log.Printf("could not close previous terminal for %s: %v", script.Name, err)
 	}
@@ -332,7 +344,7 @@ func (a *App) PickScriptPath() (string, error) {
 	}
 
 	return wailsruntime.OpenFileDialog(ctx, wailsruntime.OpenDialogOptions{
-		Title: title,
+		Title:   title,
 		Filters: filters,
 	})
 }

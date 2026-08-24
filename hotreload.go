@@ -167,6 +167,13 @@ func (w *HotReloadWatcher) check() {
 			log.Printf("hot-reload: file %q updated for %q (%s), restarting console...", targetFile, script.Name, script.ID)
 
 			title := madoTerminalTitle(script.ID)
+
+			if err := KillScriptProcesses(targetFile); err != nil {
+				log.Printf("hot-reload: stopping old process for %s: %v", script.Name, err)
+			}
+			if err := waitMadoTabIdle(title, tabIdleTimeout); err != nil {
+				log.Printf("hot-reload: waiting for %s console to settle: %v", script.Name, err)
+			}
 			if err := CloseMadoTerminalsByTitle(title); err != nil {
 				log.Printf("hot-reload: closing terminal for %s: %v", script.Name, err)
 			}

@@ -6,16 +6,23 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
 const (
-	terminalTitlePrefix      = "Mado-Tray"
-	terminalRetryAttempts    = 5
-	terminalRetryBackoff     = 1500 * time.Millisecond
-	closeTerminalRetries     = 3
-	closeTerminalRetryWait   = 1 * time.Second
+	terminalTitlePrefix    = "Mado-Tray"
+	terminalRetryAttempts  = 5
+	terminalRetryBackoff   = 1500 * time.Millisecond
+	closeTerminalRetries   = 3
+	closeTerminalRetryWait = 1 * time.Second
+	killCheckInterval      = 100 * time.Millisecond
+	killGracePeriod        = 2 * time.Second
+	tabIdlePollInterval    = 200 * time.Millisecond
+	tabIdleTimeout         = 3 * time.Second
 )
 
 func madoTerminalTitle(scriptID string) string {
@@ -136,20 +143,37 @@ func RunInVisibleTerminalWithRetry(scriptPath, title, label string) error {
 func CloseAllMadoTerminals() error {
 	appleScript := fmt.Sprintf(`if application "Terminal" is running then
 	tell application "Terminal"
-		repeat with windowIndex from (count of windows) to 1 by -1
-			set terminalWindow to window windowIndex
-			repeat with tabIndex from (count of tabs of terminalWindow) to 1 by -1
-				set terminalTab to tab tabIndex of terminalWindow
+		repeat with terminalWindow in windows
+			repeat with terminalTab in tabs of terminalWindow
 				try
 					set tabTitle to custom title of terminalTab
 					if tabTitle starts with "%s" then
-						close terminalTab
+						do script "exit" in terminalTab
 					end if
 				end try
 			end repeat
 		end repeat
 	end tell
-end if`, escapeAppleScriptString(terminalTitlePrefix))
+	delay 0.5
+	tell application "Terminal"
+		repeat with terminalWindow in windows
+			set shouldClose to false
+			repeat with terminalTab in tabs of terminalWindow
+				try
+					set tabTitle to custom title of terminalTab
+					if tabTitle starts with "%s" then
+						set shouldClose to true
+					end if
+				end try
+			end repeat
+			if shouldClose then
+				try
+					close terminalWindow
+				end try
+			end if
+		end repeat
+	end tell
+end if`, escapeAppleScriptString(terminalTitlePrefix), escapeAppleScriptString(terminalTitlePrefix))
 
 	cmd := exec.Command("osascript", "-e", appleScript)
 	if output, err := cmd.CombinedOutput(); err != nil {
@@ -182,19 +206,35 @@ func CloseMadoTerminalsByTitle(title string) error {
 
 	appleScript := fmt.Sprintf(`if application "Terminal" is running then
 	tell application "Terminal"
-		repeat with windowIndex from (count of windows) to 1 by -1
-			set terminalWindow to window windowIndex
-			repeat with tabIndex from (count of tabs of terminalWindow) to 1 by -1
-				set terminalTab to tab tabIndex of terminalWindow
+		repeat with terminalWindow in windows
+			repeat with terminalTab in tabs of terminalWindow
 				try
 					if custom title of terminalTab is equal to "%s" then
-						close terminalTab
+						do script "exit" in terminalTab
 					end if
 				end try
 			end repeat
 		end repeat
 	end tell
-end if`, escapeAppleScriptString(title))
+	delay 0.5
+	tell application "Terminal"
+		repeat with terminalWindow in windows
+			set shouldClose to false
+			repeat with terminalTab in tabs of terminalWindow
+				try
+					if custom title of terminalTab is equal to "%s" then
+						set shouldClose to true
+					end if
+				end try
+			end repeat
+			if shouldClose then
+				try
+					close terminalWindow
+				end try
+			end if
+		end repeat
+	end tell
+end if`, escapeAppleScriptString(title), escapeAppleScriptString(title))
 
 	cmd := exec.Command("osascript", "-e", appleScript)
 	if output, err := cmd.CombinedOutput(); err != nil {
@@ -202,6 +242,173 @@ end if`, escapeAppleScriptString(title))
 	}
 
 	return nil
+}
+
+// KillScriptProcesses terminates every running process for targetFile. Each
+// process is signalled as part of its own process group so the whole job tree
+// (script plus its children) is stopped together. SIGTERM is tried first, and
+// anything still alive after the grace period is killed with SIGKILL.
+func KillScriptProcesses(targetFile string) error {
+	targetFile = strings.TrimSpace(targetFile)
+	if targetFile == "" {
+		return nil
+	}
+
+	pids := scriptProcessIDs(targetFile)
+	if len(pids) == 0 {
+		return nil
+	}
+
+	groups := make(map[int]bool)
+	selfPGID, _ := syscall.Getpgid(0)
+	for _, pid := range pids {
+		if pgid, err := processGroupID(pid); err == nil && pgid > 0 && pgid != selfPGID {
+			groups[pgid] = true
+		}
+	}
+
+	if len(groups) == 0 {
+		return nil
+	}
+
+	for pgid := range groups {
+		_ = signalProcessGroup(pgid, syscall.SIGTERM)
+	}
+
+	deadline := time.Now().Add(killGracePeriod)
+	for time.Now().Before(deadline) {
+		alive := false
+		for _, pid := range pids {
+			if processAlive(pid) {
+				alive = true
+				break
+			}
+		}
+		if !alive {
+			return nil
+		}
+		time.Sleep(killCheckInterval)
+	}
+
+	for pgid := range groups {
+		_ = signalProcessGroup(pgid, syscall.SIGKILL)
+	}
+	return nil
+}
+
+func scriptProcessIDs(targetFile string) []string {
+	pattern := regexp.QuoteMeta(targetFile)
+
+	out, err := exec.Command("pgrep", "-f", pattern).Output()
+	if err != nil {
+		return nil
+	}
+
+	var pids []string
+	for _, line := range strings.Fields(string(out)) {
+		pid := strings.TrimSpace(line)
+		if pid == "" {
+			continue
+		}
+
+		command, err := processCommand(pid)
+		if err != nil {
+			continue
+		}
+
+		if commandMatchesTarget(command, targetFile) {
+			pids = append(pids, pid)
+		}
+	}
+	return pids
+}
+
+func commandMatchesTarget(command, targetFile string) bool {
+	for _, token := range strings.Fields(command) {
+		if token == targetFile {
+			return true
+		}
+	}
+	return false
+}
+
+func processCommand(pid string) (string, error) {
+	out, err := exec.Command("ps", "-o", "command=", "-p", pid).Output()
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+func processGroupID(pid string) (int, error) {
+	out, err := exec.Command("ps", "-o", "pgid=", "-p", pid).Output()
+	if err != nil {
+		return 0, err
+	}
+	pgid, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	if err != nil || pgid <= 0 {
+		return 0, fmt.Errorf("invalid process group for pid %s: %q", pid, strings.TrimSpace(string(out)))
+	}
+	return pgid, nil
+}
+
+func signalProcessGroup(pgid int, sig syscall.Signal) error {
+	return syscall.Kill(-pgid, sig)
+}
+
+func processAlive(pid string) bool {
+	number, err := strconv.Atoi(pid)
+	if err != nil || number <= 0 {
+		return false
+	}
+	return syscall.Kill(number, 0) == nil
+}
+
+// isBusyMadoTab reports whether a busy tab with the given custom title exists.
+func isBusyMadoTab(title string) (bool, error) {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return false, nil
+	}
+
+	appleScript := fmt.Sprintf(`set found to false
+if application "Terminal" is running then
+	tell application "Terminal"
+		repeat with terminalWindow in windows
+			repeat with terminalTab in tabs of terminalWindow
+				try
+					if custom title of terminalTab is equal to "%s" and busy of terminalTab is true then
+						set found to true
+					end if
+				end try
+			end repeat
+		end repeat
+	end tell
+end if
+return found`, escapeAppleScriptString(title))
+
+	output, err := exec.Command("osascript", "-e", appleScript).Output()
+	if err != nil {
+		return false, err
+	}
+	return strings.Contains(strings.ToLower(string(output)), "true"), nil
+}
+
+// waitMadoTabIdle polls until no busy tab with the given title remains or the
+// timeout expires.
+func waitMadoTabIdle(title string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		busy, err := isBusyMadoTab(title)
+		if err != nil {
+			return err
+		}
+		if !busy {
+			return nil
+		}
+		time.Sleep(tabIdlePollInterval)
+	}
+	return fmt.Errorf("tab %q still busy after %s", title, timeout)
 }
 
 func buildTerminalCommand(scriptPath string) (string, error) {
