@@ -411,6 +411,43 @@ func waitMadoTabIdle(title string, timeout time.Duration) error {
 	return fmt.Errorf("tab %q still busy after %s", title, timeout)
 }
 
+// makeExecutableTrusted applies palliative measures to a script or binary so it
+// can start reliably on macOS: it restores the executable bit, removes the
+// quarantine attribute (Gatekeeper's "killed" culprit for downloaded files) and
+// applies an ad-hoc code signature. It also makes a best-effort attempt to add
+// the file to the Gatekeeper assessment database.
+func makeExecutableTrusted(file string) error {
+	file = strings.TrimSpace(file)
+	if file == "" {
+		return nil
+	}
+
+	var errs []string
+
+	if err := os.Chmod(file, 0o755); err != nil {
+		errs = append(errs, fmt.Sprintf("chmod: %v", err))
+	}
+
+	if out, err := exec.Command("xattr", "-d", "com.apple.quarantine", file).CombinedOutput(); err != nil {
+		msg := strings.ToLower(strings.TrimSpace(string(out)))
+		if !strings.Contains(msg, "no such xattr") && !strings.Contains(msg, "not owner") {
+			errs = append(errs, fmt.Sprintf("xattr: %v: %s", err, strings.TrimSpace(string(out))))
+		}
+	}
+
+	if out, err := exec.Command("codesign", "--force", "--sign", "-", file).CombinedOutput(); err != nil {
+		errs = append(errs, fmt.Sprintf("codesign: %v: %s", err, strings.TrimSpace(string(out))))
+	}
+
+	// Best effort: register with Gatekeeper assessment (may require admin).
+	_ = exec.Command("spctl", "--add", "--label", "mado-tray", file).Run()
+
+	if len(errs) > 0 {
+		return fmt.Errorf("%s", strings.Join(errs, "; "))
+	}
+	return nil
+}
+
 func buildTerminalCommand(scriptPath string) (string, error) {
 	parts, err := splitShellWords(scriptPath)
 	if err != nil {
