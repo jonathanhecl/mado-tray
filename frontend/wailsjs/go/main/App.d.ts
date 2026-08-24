@@ -10,8 +10,6 @@ export function DisableStartup():Promise<main.StartupStatus>;
 
 export function EnableStartup():Promise<main.StartupStatus>;
 
-export function GetHotReload():Promise<boolean>;
-
 export function GetScriptRunningStatus():Promise<Array<main.ScriptRunningStatus>>;
 
 export function GetScripts():Promise<Array<main.Script>>;
@@ -28,13 +26,13 @@ export function Quit():Promise<void>;
 
 export function RunScript(arg1:string):Promise<void>;
 
-export function SetHotReload(arg1:boolean):Promise<boolean>;
-
 export function SetLocale(arg1:string):Promise<void>;
 
 export function ShowWindow():Promise<void>;
 
 export function ToggleScript(arg1:string,arg2:boolean):Promise<Array<main.Script>>;
+
+export function ToggleScriptHotReload(arg1:string,arg2:boolean):Promise<Array<main.Script>>;
 
 export function ToggleWindow():Promise<void>;
 

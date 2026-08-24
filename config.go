@@ -17,18 +17,20 @@ const (
 )
 
 type Script struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Path     string `json:"path"`
-	Args     string `json:"args,omitempty"`
-	IsActive bool   `json:"is_active"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Path      string `json:"path"`
+	Args      string `json:"args,omitempty"`
+	IsActive  bool   `json:"is_active"`
+	HotReload bool   `json:"hot_reload,omitempty"`
 }
 
 type ScriptInput struct {
-	Name     string `json:"name"`
-	Path     string `json:"path"`
-	Args     string `json:"args"`
-	IsActive bool   `json:"is_active"`
+	Name      string `json:"name"`
+	Path      string `json:"path"`
+	Args      string `json:"args"`
+	IsActive  bool   `json:"is_active"`
+	HotReload bool   `json:"hot_reload"`
 }
 
 type ScriptRunningStatus struct {
@@ -37,8 +39,7 @@ type ScriptRunningStatus struct {
 }
 
 type AppConfig struct {
-	HotReload bool     `json:"hot_reload"`
-	Scripts   []Script `json:"scripts"`
+	Scripts []Script `json:"scripts"`
 }
 
 type ConfigStore struct {
@@ -81,30 +82,23 @@ func (s *ConfigStore) GetAppConfig() (AppConfig, error) {
 	return *cfg, nil
 }
 
-func (s *ConfigStore) GetHotReload() (bool, error) {
+func (s *ConfigStore) ToggleScriptHotReload(id string, enabled bool) ([]Script, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	cfg, err := s.loadConfigLocked()
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	return cfg.HotReload, nil
-}
 
-func (s *ConfigStore) SetHotReload(enabled bool) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	for index := range cfg.Scripts {
+		if cfg.Scripts[index].ID == id {
+			cfg.Scripts[index].HotReload = enabled
+			return cfg.Scripts, s.saveConfigLocked(cfg)
+		}
+	}
 
-	cfg, err := s.loadConfigLocked()
-	if err != nil {
-		return false, err
-	}
-	cfg.HotReload = enabled
-	if err := s.saveConfigLocked(cfg); err != nil {
-		return false, err
-	}
-	return cfg.HotReload, nil
+	return nil, fmt.Errorf("no existe un script con id %q", id)
 }
 
 func (s *ConfigStore) SaveConfig(scripts []Script) error {
@@ -238,11 +232,23 @@ func (s *ConfigStore) loadConfigLocked() (*AppConfig, error) {
 		if err := json.Unmarshal([]byte(trimmed), &scripts); err != nil {
 			return nil, fmt.Errorf("el archivo %s no contiene una lista JSON válida: %w", s.path, err)
 		}
-		config.HotReload = false
 		config.Scripts = scripts
 	} else {
+		// Detecta el flag global legacy de hot reload (previa a la versión por
+		// script) y lo migra aplicándolo a todos los scripts.
+		var legacy struct {
+			HotReload bool `json:"hot_reload"`
+		}
+		_ = json.Unmarshal([]byte(trimmed), &legacy)
+
 		if err := json.Unmarshal([]byte(trimmed), &config); err != nil {
 			return nil, fmt.Errorf("el archivo %s no contiene una configuración JSON válida: %w", s.path, err)
+		}
+
+		if legacy.HotReload {
+			for i := range config.Scripts {
+				config.Scripts[i].HotReload = true
+			}
 		}
 	}
 
@@ -304,8 +310,7 @@ func defaultConfigPath() (string, error) {
 
 func defaultAppConfig() AppConfig {
 	return AppConfig{
-		HotReload: false,
-		Scripts:   defaultScripts(),
+		Scripts: defaultScripts(),
 	}
 }
 
@@ -389,10 +394,11 @@ func validateScriptInput(input ScriptInput) (Script, error) {
 	args := strings.TrimSpace(input.Args)
 
 	script := Script{
-		Name:     name,
-		Path:     path,
-		Args:     args,
-		IsActive: input.IsActive,
+		Name:      name,
+		Path:      path,
+		Args:      args,
+		IsActive:  input.IsActive,
+		HotReload: input.HotReload,
 	}
 
 	return normalizeScript(script), nil

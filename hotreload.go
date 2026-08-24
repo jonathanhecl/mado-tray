@@ -66,6 +66,11 @@ func (w *HotReloadWatcher) Stop() {
 }
 
 func (w *HotReloadWatcher) RecordScriptState(script Script) {
+	if !script.HotReload {
+		w.RemoveScript(script.ID)
+		return
+	}
+
 	targetFile := resolveScriptTargetFile(script)
 	if targetFile == "" {
 		return
@@ -118,11 +123,6 @@ func (w *HotReloadWatcher) loop(ctx context.Context) {
 }
 
 func (w *HotReloadWatcher) check() {
-	enabled, err := w.app.store.GetHotReload()
-	if err != nil || !enabled {
-		return
-	}
-
 	scripts, err := w.app.store.LoadConfig()
 	if err != nil || len(scripts) == 0 {
 		return
@@ -134,6 +134,10 @@ func (w *HotReloadWatcher) check() {
 	}
 
 	for _, script := range scripts {
+		if !script.HotReload {
+			continue
+		}
+
 		targetFile := resolveScriptTargetFile(script)
 		if targetFile == "" {
 			continue

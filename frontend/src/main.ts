@@ -7,7 +7,6 @@ type BackendMethod =
   | "DeleteScript"
   | "DisableStartup"
   | "EnableStartup"
-  | "GetHotReload"
   | "GetScriptRunningStatus"
   | "GetScripts"
   | "GetStartupStatus"
@@ -15,22 +14,21 @@ type BackendMethod =
   | "IsWindowVisible"
   | "PickScriptPath"
   | "RunScript"
-  | "SetHotReload"
   | "SetLocale"
   | "ToggleScript"
+  | "ToggleScriptHotReload"
   | "UpdateScript";
 type ScriptForm = {
   name: string;
   path: string;
   args: string;
   is_active: boolean;
+  hot_reload: boolean;
 };
 
 type State = {
   scripts: main.Script[];
   startup: main.StartupStatus | null;
-  hotReload: boolean;
-  hotReloadBusy: boolean;
   locale: Locale;
   form: ScriptForm;
   editingId: string | null;
@@ -64,10 +62,10 @@ const dictionaries: Record<Locale, Dictionary> = {
     empty: "No hay procesos configurados todavía.",
     enabledAtStartup: "Mado-Tray ya está registrado como ítem de inicio.",
     hideWindow: "Ocultar ventana",
-    hotReload: "Hot reload (recarga automática)",
+    hotReload: "Hot reload",
     hotReloadDesc: "Cierra y reinicia la consola si el script o binario se modifica (revisa cada 10s).",
-    hotReloadDisabled: "Hot reload desactivado.",
-    hotReloadEnabled: "Hot reload activado.",
+    hotReloadOff: "Hot reload desactivado para este proceso.",
+    hotReloadOn: "Hot reload activado para este proceso.",
     language: "Idioma",
     loading: "Cargando configuración...",
     macStartup: "Abrir al iniciar macOS",
@@ -112,9 +110,9 @@ const dictionaries: Record<Locale, Dictionary> = {
     enabledAtStartup: "Mado-Tray is already registered as a login item.",
     hideWindow: "Hide window",
     hotReload: "Hot reload",
-    hotReloadDesc: "Restart console if script or binary file is modified (checked every 10s).",
-    hotReloadDisabled: "Hot reload disabled.",
-    hotReloadEnabled: "Hot reload enabled.",
+    hotReloadDesc: "Close and restart the console if the script or binary file is modified (checked every 10s).",
+    hotReloadOff: "Hot reload disabled for this process.",
+    hotReloadOn: "Hot reload enabled for this process.",
     language: "Language",
     loading: "Loading configuration...",
     macStartup: "Open at macOS startup",
@@ -148,8 +146,6 @@ const dictionaries: Record<Locale, Dictionary> = {
 const state: State = {
   scripts: [],
   startup: null,
-  hotReload: false,
-  hotReloadBusy: false,
   locale: loadLocale(),
   form: emptyForm(),
   editingId: null,
@@ -190,19 +186,16 @@ async function load(): Promise<void> {
   }
 
   try {
-    const [scripts, startup, hotReload] = await Promise.all([
+    const [scripts, startup] = await Promise.all([
       callBackend<main.Script[]>("GetScripts"),
-      callBackend<main.StartupStatus>("GetStartupStatus"),
-      callBackend<boolean>("GetHotReload")
+      callBackend<main.StartupStatus>("GetStartupStatus")
     ]);
     state.scripts = Array.isArray(scripts) ? scripts : [];
     state.startup = startup;
-    state.hotReload = typeof hotReload === "boolean" ? hotReload : false;
   } catch (error) {
     if (isBackendUnavailable(error)) {
       state.scripts = [];
       state.startup = unavailableStartupStatus();
-      state.hotReload = false;
     } else {
       state.error = errorMessage(error);
     }
@@ -362,22 +355,6 @@ function renderOptionsModal(): string {
               <span></span>
             </label>
           </div>
-
-          <div class="settings-row">
-            <div>
-              <h3>${t("hotReload")}</h3>
-              <p>${t("hotReloadDesc")}</p>
-            </div>
-            <label class="switch">
-              <input
-                type="checkbox"
-                data-action="toggle-hot-reload"
-                ${state.hotReload ? "checked" : ""}
-                ${state.hotReloadBusy ? "disabled" : ""}
-              />
-              <span></span>
-            </label>
-          </div>
         </div>
       </section>
     </div>
@@ -434,10 +411,16 @@ function renderFormModal(): string {
           </label>
 
           <div class="form-row">
-            <label class="inline-check">
-              <input name="is_active" type="checkbox" ${state.form.is_active ? "checked" : ""} ${state.formBusy ? "disabled" : ""} />
-              <span>${t("startWithMac")}</span>
-            </label>
+            <div class="form-checks">
+              <label class="inline-check">
+                <input name="is_active" type="checkbox" ${state.form.is_active ? "checked" : ""} ${state.formBusy ? "disabled" : ""} />
+                <span>${t("startWithMac")}</span>
+              </label>
+              <label class="inline-check" title="${t("hotReloadDesc")}">
+                <input name="hot_reload" type="checkbox" ${state.form.hot_reload ? "checked" : ""} ${state.formBusy ? "disabled" : ""} />
+                <span>${t("hotReload")}</span>
+              </label>
+            </div>
             <div class="form-actions">
               <button class="ghost-button" type="button" data-action="close-form" ${state.formBusy ? "disabled" : ""}>${t("cancel")}</button>
               <button class="primary-button" type="submit" ${state.formBusy ? "disabled" : ""}>
@@ -486,16 +469,34 @@ function renderScript(script: main.Script): string {
           ></span>
           <span class="script-name">${escapeHtml(script.name)}</span>
         </h3>
-        <label class="switch">
-          <input
-            type="checkbox"
-            data-action="toggle-script"
-            data-id="${escapeHtml(script.id)}"
-            ${script.is_active ? "checked" : ""}
-            ${busy ? "disabled" : ""}
-          />
-          <span></span>
-        </label>
+        <div class="script-toggles">
+          <span class="script-toggle" title="${t("hotReload")}: ${t("hotReloadDesc")}">
+            <span class="script-toggle-caption">↻</span>
+            <label class="switch">
+              <input
+                type="checkbox"
+                data-action="toggle-script-hot-reload"
+                data-id="${escapeHtml(script.id)}"
+                ${script.hot_reload ? "checked" : ""}
+                ${busy ? "disabled" : ""}
+              />
+              <span></span>
+            </label>
+          </span>
+          <span class="script-toggle" title="${t("startWithMac")}">
+            <span class="script-toggle-caption">▶</span>
+            <label class="switch">
+              <input
+                type="checkbox"
+                data-action="toggle-script"
+                data-id="${escapeHtml(script.id)}"
+                ${script.is_active ? "checked" : ""}
+                ${busy ? "disabled" : ""}
+              />
+              <span></span>
+            </label>
+          </span>
+        </div>
       </div>
       <div class="script-meta">
         <p class="script-line script-path" title="${escapeHtml(path)}">
@@ -666,8 +667,11 @@ appRoot.addEventListener("change", async (event) => {
     await toggleStartup(input.checked);
   }
 
-  if (action === "toggle-hot-reload") {
-    await toggleHotReload(input.checked);
+  if (action === "toggle-script-hot-reload") {
+    const id = input.dataset.id;
+    if (id) {
+      await toggleScriptHotReload(id, input.checked);
+    }
   }
 
   if (action === "change-locale") {
@@ -728,6 +732,7 @@ function syncFormFromDom(): void {
   const pathInput = form.querySelector<HTMLInputElement>('input[name="path"]');
   const argsInput = form.querySelector<HTMLInputElement>('input[name="args"]');
   const activeInput = form.querySelector<HTMLInputElement>('input[name="is_active"]');
+  const hotReloadInput = form.querySelector<HTMLInputElement>('input[name="hot_reload"]');
 
   if (nameInput) {
     state.form.name = nameInput.value;
@@ -740,6 +745,9 @@ function syncFormFromDom(): void {
   }
   if (activeInput) {
     state.form.is_active = activeInput.checked;
+  }
+  if (hotReloadInput) {
+    state.form.hot_reload = hotReloadInput.checked;
   }
 }
 
@@ -767,7 +775,8 @@ async function submitScriptForm(form: HTMLFormElement): Promise<void> {
     name: String(formData.get("name") ?? "").trim(),
     path: String(formData.get("path") ?? "").trim(),
     args: String(formData.get("args") ?? "").trim(),
-    is_active: formData.get("is_active") === "on"
+    is_active: formData.get("is_active") === "on",
+    hot_reload: formData.get("hot_reload") === "on"
   };
   state.form = input;
 
@@ -816,7 +825,8 @@ function startEditing(id: string): void {
     name: script.name,
     path: script.path,
     args: script.args ?? "",
-    is_active: script.is_active
+    is_active: script.is_active,
+    hot_reload: !!script.hot_reload
   };
   state.error = "";
   state.notice = "";
@@ -882,20 +892,21 @@ async function toggleStartup(enabled: boolean): Promise<void> {
   }
 }
 
-async function toggleHotReload(enabled: boolean): Promise<void> {
-  state.hotReloadBusy = true;
+async function toggleScriptHotReload(id: string, enabled: boolean): Promise<void> {
+  state.busyScriptId = id;
   state.error = "";
   state.notice = "";
   render();
 
   try {
-    state.hotReload = await callBackend<boolean>("SetHotReload", enabled);
-    state.notice = enabled ? t("hotReloadEnabled") : t("hotReloadDisabled");
+    state.scripts = await callBackend<main.Script[]>("ToggleScriptHotReload", id, enabled);
+    state.notice = enabled ? t("hotReloadOn") : t("hotReloadOff");
   } catch (error) {
     state.error = errorMessage(error);
-    state.hotReload = await callBackend<boolean>("GetHotReload");
+    await load();
+    return;
   } finally {
-    state.hotReloadBusy = false;
+    state.busyScriptId = null;
     render();
   }
 }
@@ -911,7 +922,8 @@ function emptyForm(): ScriptForm {
     name: "",
     path: "",
     args: "",
-    is_active: false
+    is_active: false,
+    hot_reload: false
   };
 }
 

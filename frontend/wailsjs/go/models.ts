@@ -6,6 +6,7 @@ export namespace main {
 	    path: string;
 	    args?: string;
 	    is_active: boolean;
+	    hot_reload?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new Script(source);
@@ -18,6 +19,7 @@ export namespace main {
 	        this.path = source["path"];
 	        this.args = source["args"];
 	        this.is_active = source["is_active"];
+	        this.hot_reload = source["hot_reload"];
 	    }
 	}
 	export class ScriptInput {
@@ -25,6 +27,7 @@ export namespace main {
 	    path: string;
 	    args: string;
 	    is_active: boolean;
+	    hot_reload: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new ScriptInput(source);
@@ -36,6 +39,7 @@ export namespace main {
 	        this.path = source["path"];
 	        this.args = source["args"];
 	        this.is_active = source["is_active"];
+	        this.hot_reload = source["hot_reload"];
 	    }
 	}
 	export class ScriptRunningStatus {

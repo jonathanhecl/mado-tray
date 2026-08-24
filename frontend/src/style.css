@@ -395,6 +395,11 @@ input:disabled {
   margin-top: 4px;
 }
 
+.form-checks {
+  display: grid;
+  gap: 6px;
+}
+
 .inline-check {
   display: flex;
   align-items: center;
@@ -689,6 +694,25 @@ input:disabled {
 
 .script-item .switch input:checked + span::before {
   transform: translateX(14px);
+}
+
+.script-toggles {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+}
+
+.script-toggle {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.script-toggle-caption {
+  color: var(--text-secondary);
+  font-size: 10px;
+  line-height: 1;
 }
 
 .empty {

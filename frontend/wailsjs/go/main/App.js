@@ -18,10 +18,6 @@ export function EnableStartup() {
   return window['go']['main']['App']['EnableStartup']();
 }
 
-export function GetHotReload() {
-  return window['go']['main']['App']['GetHotReload']();
-}
-
 export function GetScriptRunningStatus() {
   return window['go']['main']['App']['GetScriptRunningStatus']();
 }
@@ -54,10 +50,6 @@ export function RunScript(arg1) {
   return window['go']['main']['App']['RunScript'](arg1);
 }
 
-export function SetHotReload(arg1) {
-  return window['go']['main']['App']['SetHotReload'](arg1);
-}
-
 export function SetLocale(arg1) {
   return window['go']['main']['App']['SetLocale'](arg1);
 }
@@ -68,6 +60,10 @@ export function ShowWindow() {
 
 export function ToggleScript(arg1, arg2) {
   return window['go']['main']['App']['ToggleScript'](arg1, arg2);
+}
+
+export function ToggleScriptHotReload(arg1, arg2) {
+  return window['go']['main']['App']['ToggleScriptHotReload'](arg1, arg2);
 }
 
 export function ToggleWindow() {

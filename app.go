@@ -128,16 +128,12 @@ func (a *App) GetScripts() ([]Script, error) {
 	return a.store.LoadConfig()
 }
 
-func (a *App) GetHotReload() (bool, error) {
-	return a.store.GetHotReload()
-}
-
-func (a *App) SetHotReload(enabled bool) (bool, error) {
-	val, err := a.store.SetHotReload(enabled)
-	if err == nil && enabled {
+func (a *App) ToggleScriptHotReload(id string, enabled bool) ([]Script, error) {
+	scripts, err := a.store.ToggleScriptHotReload(id, enabled)
+	if err == nil {
 		a.watcher.refreshBaselines()
 	}
-	return val, err
+	return scripts, err
 }
 
 func (a *App) ToggleScript(id string, isActive bool) ([]Script, error) {

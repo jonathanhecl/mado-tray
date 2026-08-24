@@ -38,12 +38,8 @@ func TestConfigStore_LegacyArrayFormat(t *testing.T) {
 		t.Errorf("unexpected script normalization: %+v", scripts[0])
 	}
 
-	hotReload, err := store.GetHotReload()
-	if err != nil {
-		t.Fatalf("GetHotReload failed: %v", err)
-	}
-	if hotReload != false {
-		t.Errorf("expected default hotReload=false, got %v", hotReload)
+	if scripts[0].HotReload {
+		t.Errorf("expected default per-script hotReload=false, got %v", scripts[0].HotReload)
 	}
 }
 
@@ -53,44 +49,94 @@ func TestConfigStore_HotReloadPersistence(t *testing.T) {
 
 	store := &ConfigStore{path: configPath}
 
-	// Toggle hot reload on
-	res, err := store.SetHotReload(true)
-	if err != nil {
-		t.Fatalf("SetHotReload(true) failed: %v", err)
-	}
-	if !res {
-		t.Errorf("expected res=true, got %v", res)
-	}
-
-	// Verify it persists
-	val, err := store.GetHotReload()
-	if err != nil {
-		t.Fatalf("GetHotReload failed: %v", err)
-	}
-	if !val {
-		t.Errorf("expected hotReload=true, got %v", val)
-	}
-
-	// Add script and ensure hotReload is preserved
+	// Add script and enable hot reload for it
 	scripts, err := store.AddScript(ScriptInput{
-		Name:     "Test Process",
-		Path:     "/bin/sh",
-		Args:     "-c 'echo hi'",
-		IsActive: true,
+		Name:      "Test Process",
+		Path:      "/bin/sh",
+		Args:      "-c 'echo hi'",
+		IsActive:  true,
+		HotReload: true,
 	})
 	if err != nil {
 		t.Fatalf("AddScript failed: %v", err)
 	}
-	if len(scripts) < 1 {
-		t.Fatalf("expected at least 1 script")
+	added := false
+	for _, script := range scripts {
+		if script.ID == "test-process" {
+			added = true
+			if !script.HotReload {
+				t.Errorf("expected hotReload=true after AddScript, got %v", script.HotReload)
+			}
+		}
+	}
+	if !added {
+		t.Fatalf("expected test-process script after AddScript, got %+v", scripts)
 	}
 
-	valAfterAdd, err := store.GetHotReload()
+	// Verify it persists after reloading from disk
+	reloaded, err := store.LoadConfig()
 	if err != nil {
-		t.Fatalf("GetHotReload after add failed: %v", err)
+		t.Fatalf("LoadConfig failed: %v", err)
 	}
-	if !valAfterAdd {
-		t.Errorf("expected hotReload=true to remain after AddScript, got %v", valAfterAdd)
+	found := false
+	for _, script := range reloaded {
+		if script.ID == "test-process" {
+			found = true
+			if !script.HotReload {
+				t.Errorf("expected persisted hotReload=true, got %+v", script)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected test-process script after reload, got %+v", reloaded)
+	}
+
+	// Toggle it off and verify
+	scripts, err = store.ToggleScriptHotReload("test-process", false)
+	if err != nil {
+		t.Fatalf("ToggleScriptHotReload(false) failed: %v", err)
+	}
+	for _, script := range scripts {
+		if script.ID == "test-process" && script.HotReload {
+			t.Errorf("expected hotReload=false after toggle, got %v", script.HotReload)
+		}
+	}
+}
+
+func TestConfigStore_LegacyGlobalHotReloadMigration(t *testing.T) {
+	tmpDir := t.TempDir()
+	configPath := filepath.Join(tmpDir, "config.json")
+
+	legacyJSON := `{
+		"hot_reload": true,
+		"scripts": [
+			{
+				"id": "migrated-script",
+				"name": "Migrated Script",
+				"path": "/bin/echo",
+				"args": "hello",
+				"is_active": true
+			}
+		]
+	}`
+
+	if err := os.WriteFile(configPath, []byte(legacyJSON), 0o644); err != nil {
+		t.Fatalf("failed to write test file: %v", err)
+	}
+
+	store := &ConfigStore{path: configPath}
+
+	scripts, err := store.LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+
+	if len(scripts) != 1 {
+		t.Fatalf("expected 1 script, got %d", len(scripts))
+	}
+
+	if !scripts[0].HotReload {
+		t.Errorf("expected legacy global hotReload migrated to script, got %+v", scripts[0])
 	}
 }
 
