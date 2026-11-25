@@ -89,11 +89,16 @@ func (a *App) runAutoStartScripts(scripts []Script) {
 
 	for index, script := range active {
 		log.Printf("autorun: launching %d/%d: %s", index+1, len(active), script.Name)
+		if err := makeExecutableTrusted(resolveScriptTargetFile(script)); err != nil {
+			log.Printf("autorun: preparing executable for %s: %v", script.Name, err)
+		}
 		a.watcher.RecordScriptState(script)
 		command := ScriptCommand(script.Path, script.Args)
 		title := madoTerminalTitle(script.ID)
 		if err := RunInVisibleTerminalWithRetry(command, title, script.Name); err != nil {
 			log.Printf("could not run %s: %v", script.Name, err)
+		} else {
+			a.watcher.MarkScriptRunning(script.ID)
 		}
 
 		if index < len(active)-1 {
@@ -172,10 +177,12 @@ func (a *App) RunScript(id string) error {
 		return err
 	}
 
-	a.watcher.RecordScriptState(script)
-
+	targetFile := resolveScriptTargetFile(script)
 	title := madoTerminalTitle(script.ID)
-	if err := KillScriptProcesses(resolveScriptTargetFile(script)); err != nil {
+
+	a.watcher.stopRecovery(script.ID)
+
+	if err := KillScriptProcesses(targetFile); err != nil {
 		log.Printf("could not stop previous process for %s: %v", script.Name, err)
 	}
 	if err := waitMadoTabIdle(title, tabIdleTimeout); err != nil {
@@ -185,10 +192,16 @@ func (a *App) RunScript(id string) error {
 		log.Printf("could not close previous terminal for %s: %v", script.Name, err)
 	}
 
+	if err := makeExecutableTrusted(targetFile); err != nil {
+		log.Printf("run: preparing executable for %s: %v", script.Name, err)
+	}
+	a.watcher.RecordScriptState(script)
+
 	if err := RunInVisibleTerminal(ScriptCommand(script.Path, script.Args), title); err != nil {
 		return err
 	}
 
+	a.watcher.MarkScriptRunning(script.ID)
 	a.ShowWindow()
 	return nil
 }

@@ -1,12 +1,14 @@
 package main
 
 import (
+	"encoding/binary"
 	"fmt"
 	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -33,7 +35,10 @@ func madoTerminalTitle(scriptID string) string {
 	return fmt.Sprintf("%s: %s", terminalTitlePrefix, id)
 }
 
-func GetRunningMadoScriptIDs() (map[string]bool, error) {
+// GetMadoTerminalTabs returns every open Mado-Tray Terminal tab keyed by
+// script ID, where the boolean value indicates whether at least one tab for
+// that script ID is currently busy.
+func GetMadoTerminalTabs() (map[string]bool, error) {
 	prefix := terminalTitlePrefix + ": "
 	appleScript := fmt.Sprintf(`set found to ""
 if application "Terminal" is running then
@@ -42,9 +47,10 @@ if application "Terminal" is running then
 			repeat with terminalTab in tabs of terminalWindow
 				try
 					set tabTitle to custom title of terminalTab
-					if tabTitle starts with "%s" and busy of terminalTab is true then
+					if tabTitle starts with "%s" then
+						set isBusy to busy of terminalTab
 						if found is not "" then set found to found & linefeed
-						set found to found & tabTitle
+						set found to found & tabTitle & tab & isBusy
 					end if
 				end try
 			end repeat
@@ -58,14 +64,40 @@ return found`, escapeAppleScriptString(prefix))
 		return nil, fmt.Errorf("querying Terminal.app: %w", err)
 	}
 
-	running := make(map[string]bool)
+	tabs := make(map[string]bool)
 	for _, line := range strings.Split(strings.TrimSpace(string(output)), "\n") {
-		title := strings.TrimSpace(line)
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		sep := strings.LastIndex(line, "\t")
+		if sep < 0 {
+			continue
+		}
+		title := strings.TrimSpace(line[:sep])
 		if !strings.HasPrefix(title, prefix) {
 			continue
 		}
 		id := strings.TrimSpace(title[len(prefix):])
-		if id != "" {
+		if id == "" {
+			continue
+		}
+		busy := strings.EqualFold(strings.TrimSpace(line[sep+1:]), "true")
+		tabs[id] = tabs[id] || busy
+	}
+
+	return tabs, nil
+}
+
+func GetRunningMadoScriptIDs() (map[string]bool, error) {
+	tabs, err := GetMadoTerminalTabs()
+	if err != nil {
+		return nil, err
+	}
+
+	running := make(map[string]bool)
+	for id, busy := range tabs {
+		if busy {
 			running[id] = true
 		}
 	}
@@ -411,36 +443,122 @@ func waitMadoTabIdle(title string, timeout time.Duration) error {
 	return fmt.Errorf("tab %q still busy after %s", title, timeout)
 }
 
-// makeExecutableTrusted applies palliative measures to a script or binary so it
-// can start reliably on macOS: it restores the executable bit, removes the
-// quarantine attribute (Gatekeeper's "killed" culprit for downloaded files) and
-// applies an ad-hoc code signature. It also makes a best-effort attempt to add
-// the file to the Gatekeeper assessment database.
+func expandHomePath(path string) string {
+	if path == "~" || strings.HasPrefix(path, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			if path == "~" {
+				return home
+			}
+			return filepath.Join(home, path[2:])
+		}
+	}
+	return path
+}
+
+func isSystemProtectedPath(file string) bool {
+	clean := filepath.Clean(file)
+	protected := []string{"/System", "/usr/bin", "/usr/sbin", "/bin", "/sbin"}
+	for _, prefix := range protected {
+		if clean == prefix || strings.HasPrefix(clean, prefix+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func isMachOBinary(file string) bool {
+	f, err := os.Open(file)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+
+	var header [4]byte
+	n, err := f.Read(header[:])
+	if err != nil || n < 4 {
+		return false
+	}
+
+	magic := binary.BigEndian.Uint32(header[:])
+	switch magic {
+	case 0xFEEDFACE, 0xCEFAEDFE,
+		0xFEEDFACF, 0xCFFAEDFE,
+		0xCAFEBABE, 0xBEBAFECA,
+		0xCAFEBABF, 0xBFBAFECA:
+		return true
+	default:
+		return false
+	}
+}
+
+func clearExtendedAttributes(file string) error {
+	if out, err := exec.Command("xattr", "-cr", file).CombinedOutput(); err != nil {
+		msg := strings.ToLower(strings.TrimSpace(string(out)))
+		if !strings.Contains(msg, "no such xattr") &&
+			!strings.Contains(msg, "not owner") &&
+			!strings.Contains(msg, "no such file") {
+			return fmt.Errorf("xattr: %v: %s", err, strings.TrimSpace(string(out)))
+		}
+	}
+	return nil
+}
+
+// makeExecutableTrusted prepares a script or binary so macOS can run it
+// reliably: on macOS it strips extended attributes (quarantine, FinderInfo,
+// resource forks), applies an ad-hoc signature to Mach-O binaries (and clears
+// any remaining xattrs afterwards), and ensures executable permission bits are
+// set.
 func makeExecutableTrusted(file string) error {
 	file = strings.TrimSpace(file)
 	if file == "" {
 		return nil
 	}
 
-	var errs []string
-
-	if err := os.Chmod(file, 0o755); err != nil {
-		errs = append(errs, fmt.Sprintf("chmod: %v", err))
+	file = expandHomePath(file)
+	resolved := filepath.Clean(file)
+	if target, err := filepath.EvalSymlinks(resolved); err == nil {
+		resolved = target
 	}
 
-	if out, err := exec.Command("xattr", "-d", "com.apple.quarantine", file).CombinedOutput(); err != nil {
-		msg := strings.ToLower(strings.TrimSpace(string(out)))
-		if !strings.Contains(msg, "no such xattr") && !strings.Contains(msg, "not owner") {
-			errs = append(errs, fmt.Sprintf("xattr: %v: %s", err, strings.TrimSpace(string(out))))
+	if isSystemProtectedPath(resolved) {
+		return nil
+	}
+
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return nil
+	}
+
+	var errs []string
+
+	if runtime.GOOS == "darwin" {
+		if err := clearExtendedAttributes(resolved); err != nil {
+			errs = append(errs, err.Error())
+		}
+
+		if isMachOBinary(resolved) {
+			if out, err := exec.Command("codesign", "--force", "--sign", "-", resolved).CombinedOutput(); err != nil {
+				errs = append(errs, fmt.Sprintf("codesign: %v: %s", err, strings.TrimSpace(string(out))))
+			}
+			if err := clearExtendedAttributes(resolved); err != nil {
+				errs = append(errs, err.Error())
+			}
 		}
 	}
 
-	if out, err := exec.Command("codesign", "--force", "--sign", "-", file).CombinedOutput(); err != nil {
-		errs = append(errs, fmt.Sprintf("codesign: %v: %s", err, strings.TrimSpace(string(out))))
+	if statAfter, statErr := os.Stat(resolved); statErr == nil {
+		desired := statAfter.Mode().Perm() | 0o111
+		if statAfter.Mode().Perm() != desired {
+			if err := os.Chmod(resolved, desired); err != nil {
+				errs = append(errs, fmt.Sprintf("chmod: %v", err))
+			}
+		}
+	} else {
+		errs = append(errs, fmt.Sprintf("stat after sign: %v", statErr))
 	}
-
-	// Best effort: register with Gatekeeper assessment (may require admin).
-	_ = exec.Command("spctl", "--add", "--label", "mado-tray", file).Run()
 
 	if len(errs) > 0 {
 		return fmt.Errorf("%s", strings.Join(errs, "; "))
@@ -457,7 +575,7 @@ func buildTerminalCommand(scriptPath string) (string, error) {
 		return "", fmt.Errorf("la ruta del script está vacía")
 	}
 
-	executable := filepath.Clean(parts[0])
+	executable := filepath.Clean(expandHomePath(parts[0]))
 	args := parts[1:]
 	quotedCommand := make([]string, 0, len(parts))
 	quotedCommand = append(quotedCommand, shellQuote(executable))

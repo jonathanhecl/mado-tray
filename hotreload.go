@@ -18,6 +18,8 @@ const (
 	hotReloadRestartDelay  = 500 * time.Millisecond
 	recoveryInterval       = 10 * time.Second
 	recoveryConfirmDelay   = 3 * time.Second
+	fileStabilityInterval  = 250 * time.Millisecond
+	fileStabilityTimeout   = 5 * time.Second
 )
 
 type fileWatchState struct {
@@ -29,6 +31,7 @@ type HotReloadWatcher struct {
 	app        *App
 	mu         sync.Mutex
 	fileStates map[string]fileWatchState
+	wasRunning map[string]bool
 	stopChan   chan struct{}
 	running    bool
 	recoverMu  sync.Mutex
@@ -39,6 +42,7 @@ func NewHotReloadWatcher(app *App) *HotReloadWatcher {
 	return &HotReloadWatcher{
 		app:        app,
 		fileStates: make(map[string]fileWatchState),
+		wasRunning: make(map[string]bool),
 		stopChan:   make(chan struct{}),
 		recovering: make(map[string]chan struct{}),
 	}
@@ -94,9 +98,16 @@ func (w *HotReloadWatcher) RecordScriptState(script Script) {
 	w.mu.Unlock()
 }
 
+func (w *HotReloadWatcher) MarkScriptRunning(id string) {
+	w.mu.Lock()
+	w.wasRunning[id] = true
+	w.mu.Unlock()
+}
+
 func (w *HotReloadWatcher) RemoveScript(id string) {
 	w.mu.Lock()
 	delete(w.fileStates, id)
+	delete(w.wasRunning, id)
 	w.mu.Unlock()
 }
 
@@ -127,13 +138,46 @@ func (w *HotReloadWatcher) loop(ctx context.Context) {
 	}
 }
 
+func shouldTriggerHotReload(changed, isRunning, prevRunning, hasTab bool) bool {
+	return changed && (isRunning || (prevRunning && hasTab))
+}
+
+func waitForFileStable(file string, interval, timeout time.Duration) bool {
+	if interval <= 0 {
+		interval = fileStabilityInterval
+	}
+	deadline := time.Now().Add(timeout)
+	var prevSize int64
+	var prevMod time.Time
+	hasPrev := false
+
+	for {
+		info, err := os.Stat(file)
+		if err == nil && !info.IsDir() && info.Size() > 0 {
+			if hasPrev && info.Size() == prevSize && info.ModTime().Equal(prevMod) {
+				return true
+			}
+			prevSize = info.Size()
+			prevMod = info.ModTime()
+			hasPrev = true
+		} else {
+			hasPrev = false
+		}
+
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(interval)
+	}
+}
+
 func (w *HotReloadWatcher) check() {
 	scripts, err := w.app.store.LoadConfig()
 	if err != nil || len(scripts) == 0 {
 		return
 	}
 
-	runningMap, err := GetRunningMadoScriptIDs()
+	tabs, err := GetMadoTerminalTabs()
 	if err != nil {
 		return
 	}
@@ -153,8 +197,11 @@ func (w *HotReloadWatcher) check() {
 			continue
 		}
 
+		isRunning, hasTab := tabs[script.ID]
+
 		w.mu.Lock()
 		prevState, hasPrev := w.fileStates[script.ID]
+		prevRunning := w.wasRunning[script.ID]
 		currentState := fileWatchState{
 			modTime: info.ModTime(),
 			size:    info.Size(),
@@ -162,21 +209,26 @@ func (w *HotReloadWatcher) check() {
 
 		if !hasPrev {
 			w.fileStates[script.ID] = currentState
+			w.wasRunning[script.ID] = isRunning
 			w.mu.Unlock()
 			continue
 		}
 
 		changed := currentState.modTime != prevState.modTime || currentState.size != prevState.size
-		if changed {
+		trigger := shouldTriggerHotReload(changed, isRunning, prevRunning, hasTab)
+		w.wasRunning[script.ID] = isRunning
+		if changed && !trigger {
 			w.fileStates[script.ID] = currentState
 		}
 		w.mu.Unlock()
 
-		if changed && runningMap[script.ID] {
+		if trigger {
 			log.Printf("hot-reload: file %q updated for %q (%s), restarting console...", targetFile, script.Name, script.ID)
 
 			title := madoTerminalTitle(script.ID)
 			w.stopRecovery(script.ID)
+
+			waitForFileStable(targetFile, fileStabilityInterval, fileStabilityTimeout)
 
 			if err := KillScriptProcesses(targetFile); err != nil {
 				log.Printf("hot-reload: stopping old process for %s: %v", script.Name, err)
@@ -190,6 +242,11 @@ func (w *HotReloadWatcher) check() {
 
 			time.Sleep(hotReloadRestartDelay)
 
+			if err := makeExecutableTrusted(targetFile); err != nil {
+				log.Printf("hot-reload: preparing executable for %s: %v", script.Name, err)
+			}
+			w.RecordScriptState(script)
+
 			command := ScriptCommand(script.Path, script.Args)
 			if err := RunInVisibleTerminal(command, title); err != nil {
 				log.Printf("hot-reload: restarting terminal for %s: %v", script.Name, err)
@@ -197,6 +254,7 @@ func (w *HotReloadWatcher) check() {
 				continue
 			}
 
+			w.MarkScriptRunning(script.ID)
 			log.Printf("hot-reload: successfully restarted %s", script.Name)
 			if w.app.ctx != nil {
 				wailsruntime.EventsEmit(w.app.ctx, "hot-reload-triggered", script.ID)
@@ -275,13 +333,14 @@ func (w *HotReloadWatcher) recoverLoop(script Script, stop chan struct{}) {
 			return
 		}
 
-		if err := makeExecutableTrusted(targetFile); err != nil {
-			log.Printf("hot-reload: recovery palliative measures for %s: %v", script.Name, err)
-		}
-
 		_ = KillScriptProcesses(targetFile)
 		_ = waitMadoTabIdle(title, tabIdleTimeout)
 		_ = CloseMadoTerminalsByTitle(title)
+
+		if err := makeExecutableTrusted(targetFile); err != nil {
+			log.Printf("hot-reload: recovery palliative measures for %s: %v", script.Name, err)
+		}
+		w.RecordScriptState(script)
 
 		if err := RunInVisibleTerminal(command, title); err != nil {
 			log.Printf("hot-reload: recovery run attempt for %s: %v", script.Name, err)
@@ -292,6 +351,7 @@ func (w *HotReloadWatcher) recoverLoop(script Script, stop chan struct{}) {
 		time.Sleep(recoveryConfirmDelay)
 
 		if w.isScriptRunning(script.ID) {
+			w.MarkScriptRunning(script.ID)
 			log.Printf("hot-reload: recovery succeeded, %s is green again", script.Name)
 			if w.app.ctx != nil {
 				wailsruntime.EventsEmit(w.app.ctx, "hot-reload-triggered", script.ID)
@@ -345,15 +405,7 @@ func resolveScriptTargetFile(script Script) string {
 		path = parts[0]
 	}
 
-	if strings.HasPrefix(path, "~/") || path == "~" {
-		if home, err := os.UserHomeDir(); err == nil {
-			if path == "~" {
-				path = home
-			} else {
-				path = filepath.Join(home, path[2:])
-			}
-		}
-	}
+	path = expandHomePath(path)
 
 	cleanPath := filepath.Clean(path)
 	if _, err := os.Stat(cleanPath); err == nil {
