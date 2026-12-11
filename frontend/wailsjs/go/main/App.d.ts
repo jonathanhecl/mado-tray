@@ -16,6 +16,8 @@ export function GetScripts():Promise<Array<main.Script>>;
 
 export function GetStartupStatus():Promise<main.StartupStatus>;
 
+export function GetVersion():Promise<main.VersionInfo>;
+
 export function HideWindow():Promise<void>;
 
 export function IsWindowVisible():Promise<boolean>;

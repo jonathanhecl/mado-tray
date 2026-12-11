@@ -10,6 +10,7 @@ type BackendMethod =
   | "GetScriptRunningStatus"
   | "GetScripts"
   | "GetStartupStatus"
+  | "GetVersion"
   | "HideWindow"
   | "IsWindowVisible"
   | "PickScriptPath"
@@ -29,6 +30,7 @@ type ScriptForm = {
 type State = {
   scripts: main.Script[];
   startup: main.StartupStatus | null;
+  version: VersionInfo | null;
   locale: Locale;
   form: ScriptForm;
   editingId: string | null;
@@ -45,6 +47,12 @@ type State = {
 };
 
 type Dictionary = Record<string, string>;
+
+type VersionInfo = {
+  version: string;
+  commit: string;
+  build_date: string;
+};
 
 const dictionaries: Record<Locale, Dictionary> = {
   es: {
@@ -78,6 +86,7 @@ const dictionaries: Record<Locale, Dictionary> = {
     args: "Argumentos",
     argsPlaceholder: "--port 3000",
     browsePath: "Explorar",
+    buildVersion: "Versión de compilación",
     processAdded: "Proceso agregado.",
     processDeleted: "Proceso eliminado.",
     processes: "Procesos",
@@ -125,6 +134,7 @@ const dictionaries: Record<Locale, Dictionary> = {
     args: "Arguments",
     argsPlaceholder: "--port 3000",
     browsePath: "Browse",
+    buildVersion: "Build version",
     processAdded: "Process added.",
     processDeleted: "Process deleted.",
     processes: "Processes",
@@ -146,6 +156,7 @@ const dictionaries: Record<Locale, Dictionary> = {
 const state: State = {
   scripts: [],
   startup: null,
+  version: null,
   locale: loadLocale(),
   form: emptyForm(),
   editingId: null,
@@ -186,12 +197,14 @@ async function load(): Promise<void> {
   }
 
   try {
-    const [scripts, startup] = await Promise.all([
+    const [scripts, startup, version] = await Promise.all([
       callBackend<main.Script[]>("GetScripts"),
-      callBackend<main.StartupStatus>("GetStartupStatus")
+      callBackend<main.StartupStatus>("GetStartupStatus"),
+      callBackend<VersionInfo>("GetVersion").catch(() => null)
     ]);
     state.scripts = Array.isArray(scripts) ? scripts : [];
     state.startup = startup;
+    state.version = version;
   } catch (error) {
     if (isBackendUnavailable(error)) {
       state.scripts = [];
@@ -232,6 +245,8 @@ function render(): void {
           ${renderScripts()}
         </section>
       </div>
+
+      <footer class="app-footer" title="${escapeHtml(versionTitle())}">${escapeHtml(versionLabel())}</footer>
 
       ${state.isFormOpen ? renderFormModal() : ""}
       ${state.isOptionsOpen ? renderOptionsModal() : ""}
@@ -354,6 +369,13 @@ function renderOptionsModal(): string {
               />
               <span></span>
             </label>
+          </div>
+
+          <div class="settings-row">
+            <div>
+              <h3>${t("buildVersion")}</h3>
+              <p>${escapeHtml(versionLabel())}</p>
+            </div>
           </div>
         </div>
       </section>
@@ -535,6 +557,20 @@ function startupDescription(): string {
   return state.startup.enabled
     ? t("enabledAtStartup")
     : t("startupDisabled");
+}
+
+function versionLabel(): string {
+  if (!state.version) {
+    return "Mado-Tray";
+  }
+  return `Mado-Tray ${state.version.version} (${state.version.commit}) · ${state.version.build_date}`;
+}
+
+function versionTitle(): string {
+  if (!state.version) {
+    return "Mado-Tray";
+  }
+  return `version=${state.version.version} commit=${state.version.commit} build_date=${state.version.build_date}`;
 }
 
 appRoot.addEventListener("click", async (event) => {

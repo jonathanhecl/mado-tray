@@ -43,7 +43,10 @@ log "Compilando frontend (Vite + TypeScript)"
 npm run build
 
 log "Compilando aplicación con Wails (${APP_NAME}.app)"
-wails build "$@"
+BUILD_VERSION="$(git describe --tags --always --dirty 2>/dev/null || echo dev)"
+BUILD_COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo none)"
+BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+wails build -ldflags "-X main.Version=${BUILD_VERSION} -X main.Commit=${BUILD_COMMIT} -X main.BuildDate=${BUILD_DATE}" "$@"
 
 if [[ ! -d "${APP_PATH}" ]]; then
   error "La compilación finalizó pero no se encontró la app en: ${APP_PATH}"

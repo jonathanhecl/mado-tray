@@ -30,6 +30,10 @@ export function GetStartupStatus() {
   return window['go']['main']['App']['GetStartupStatus']();
 }
 
+export function GetVersion() {
+  return window['go']['main']['App']['GetVersion']();
+}
+
 export function HideWindow() {
   return window['go']['main']['App']['HideWindow']();
 }

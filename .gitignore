@@ -33,6 +33,7 @@ yarn-error.log*
 pnpm-debug.log*
 
 # Build output
+.atl/
 build/bin/
 build/dist/
 releases/

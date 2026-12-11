@@ -74,6 +74,22 @@ export namespace main {
 	        this.message = source["message"];
 	    }
 	}
+	export class VersionInfo {
+	    version: string;
+	    commit: string;
+	    build_date: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new VersionInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.version = source["version"];
+	        this.commit = source["commit"];
+	        this.build_date = source["build_date"];
+	    }
+	}
 
 }
 

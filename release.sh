@@ -176,7 +176,9 @@ log "Compilando frontend"
 npm run build
 
 log "Compilando ${APP_NAME}.app con Wails"
-wails build
+BUILD_COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo none)"
+BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+wails build -ldflags "-X main.Version=${VERSION} -X main.Commit=${BUILD_COMMIT} -X main.BuildDate=${BUILD_DATE}"
 
 [[ -d "${APP_PATH}" ]] || fail "No se encontró el bundle de la app en: ${APP_PATH}"
 

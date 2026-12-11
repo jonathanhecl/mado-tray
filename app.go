@@ -220,6 +220,7 @@ func (a *App) GetScriptRunningStatus() ([]ScriptRunningStatus, error) {
 
 	running, err := GetRunningMadoScriptIDs()
 	if err != nil {
+		log.Printf("status: could not query Terminal tabs: %v", err)
 		return nil, err
 	}
 

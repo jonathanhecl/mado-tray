@@ -174,11 +174,15 @@ func waitForFileStable(file string, interval, timeout time.Duration) bool {
 func (w *HotReloadWatcher) check() {
 	scripts, err := w.app.store.LoadConfig()
 	if err != nil || len(scripts) == 0 {
+		if err != nil {
+			log.Printf("hot-reload: could not load config: %v", err)
+		}
 		return
 	}
 
 	tabs, err := GetMadoTerminalTabs()
 	if err != nil {
+		log.Printf("hot-reload: could not query Terminal tabs (check macOS Automation permission for Terminal): %v", err)
 		return
 	}
 
@@ -389,6 +393,7 @@ func (w *HotReloadWatcher) recoveryShouldContinue(script Script) bool {
 func (w *HotReloadWatcher) isScriptRunning(id string) bool {
 	running, err := GetRunningMadoScriptIDs()
 	if err != nil {
+		log.Printf("hot-reload: could not confirm script %s is running: %v", id, err)
 		return false
 	}
 	return running[id]
