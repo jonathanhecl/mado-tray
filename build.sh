@@ -57,6 +57,10 @@ fi
 # fecha de la carpeta .app queda vieja y confunde en Finder. La actualizamos.
 touch "${APP_PATH}"
 
+# Dejamos el script de permisos junto a la app para llevarlo al Mac de pruebas.
+cp "${ROOT_DIR}/scripts/fix-permissions.sh" "${ROOT_DIR}/build/bin/"
+chmod +x "${ROOT_DIR}/build/bin/fix-permissions.sh"
+
 log "Compilación exitosa 🎉"
 printf "\nApp generada en: \033[1;32m%s\033[0m\n" "${APP_PATH}"
 
