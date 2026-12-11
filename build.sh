@@ -53,6 +53,10 @@ if [[ ! -d "${APP_PATH}" ]]; then
   exit 1
 fi
 
+# Wails reutiliza el bundle y solo reemplaza el binario interno, así que la
+# fecha de la carpeta .app queda vieja y confunde en Finder. La actualizamos.
+touch "${APP_PATH}"
+
 log "Compilación exitosa 🎉"
 printf "\nApp generada en: \033[1;32m%s\033[0m\n" "${APP_PATH}"
 
