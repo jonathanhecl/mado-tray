@@ -138,6 +138,22 @@ func (w *HotReloadWatcher) loop(ctx context.Context) {
 	}
 }
 
+// isTargetProcessRunning reports whether any OS process is currently running
+// targetFile (script, binary, or interpreter invocation). It is the fallback
+// signal when Terminal.app tab detection fails (Automation permission denied,
+// Terminal not responding, custom title lost).
+func isTargetProcessRunning(targetFile string) bool {
+	return len(scriptProcessIDs(strings.TrimSpace(targetFile))) > 0
+}
+
+// resolveRunningState combines Terminal tab state with OS process state.
+// tabBusy/tabExists come from GetMadoTerminalTabs; procRunning from pgrep.
+func resolveRunningState(tabBusy, tabExists, procRunning bool) (isRunning, hasTab bool) {
+	isRunning = tabBusy || procRunning
+	hasTab = tabExists || procRunning
+	return isRunning, hasTab
+}
+
 func shouldTriggerHotReload(changed, isRunning, prevRunning, hasTab bool) bool {
 	return changed && (isRunning || (prevRunning && hasTab))
 }
@@ -182,8 +198,8 @@ func (w *HotReloadWatcher) check() {
 
 	tabs, err := GetMadoTerminalTabs()
 	if err != nil {
-		log.Printf("hot-reload: could not query Terminal tabs (check macOS Automation permission for Terminal): %v", err)
-		return
+		log.Printf("hot-reload: could not query Terminal tabs (check macOS Automation permission for Terminal): %v — falling back to process detection", err)
+		tabs = make(map[string]bool)
 	}
 
 	for _, script := range scripts {
@@ -201,7 +217,9 @@ func (w *HotReloadWatcher) check() {
 			continue
 		}
 
-		isRunning, hasTab := tabs[script.ID]
+		tabBusy, tabExists := tabs[script.ID]
+		procRunning := isTargetProcessRunning(targetFile)
+		isRunning, hasTab := resolveRunningState(tabBusy, tabExists, procRunning)
 
 		w.mu.Lock()
 		prevState, hasPrev := w.fileStates[script.ID]
@@ -389,14 +407,31 @@ func (w *HotReloadWatcher) recoveryShouldContinue(script Script) bool {
 }
 
 // isScriptRunning reports whether the script currently has a busy Mado-Tray
-// console (the "green" state shown in the UI).
+// console (the "green" state shown in the UI). It checks Terminal tabs first
+// and falls back to OS process detection so a running command is not reported
+// as stopped when tab detection fails.
 func (w *HotReloadWatcher) isScriptRunning(id string) bool {
-	running, err := GetRunningMadoScriptIDs()
-	if err != nil {
-		log.Printf("hot-reload: could not confirm script %s is running: %v", id, err)
+	if running, err := GetRunningMadoScriptIDs(); err == nil {
+		if running[id] {
+			return true
+		}
+	} else {
+		log.Printf("hot-reload: could not confirm script %s is running via Terminal: %v — trying process detection", id, err)
+	}
+
+	if w == nil || w.app == nil || w.app.store == nil {
 		return false
 	}
-	return running[id]
+	scripts, err := w.app.store.LoadConfig()
+	if err != nil {
+		return false
+	}
+	for _, script := range scripts {
+		if script.ID == id {
+			return isTargetProcessRunning(resolveScriptTargetFile(script))
+		}
+	}
+	return false
 }
 
 func resolveScriptTargetFile(script Script) string {

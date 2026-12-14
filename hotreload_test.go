@@ -69,8 +69,7 @@ func TestWaitForFileStable(t *testing.T) {
 	})
 }
 
-func TestShouldTriggerHotReload(t *testing.T) {
-	cases := []struct {
+func TestShouldTriggerHotReload(t *testing.T) {	cases := []struct {
 		name        string
 		changed     bool
 		isRunning   bool
@@ -172,5 +171,36 @@ func TestRecordScriptState_UpdatesAfterModification(t *testing.T) {
 	}
 	if recorded.size != info.Size() || !recorded.modTime.Equal(info.ModTime()) {
 		t.Errorf("recorded state = %+v, want modTime=%v size=%d", recorded, info.ModTime(), info.Size())
+	}
+}
+
+func TestResolveRunningState(t *testing.T) {
+	cases := []struct {
+		name      string
+		tabBusy   bool
+		tabExists bool
+		proc      bool
+		wantRun   bool
+		wantTab   bool
+	}{
+		{name: "tab busy", tabBusy: true, tabExists: true, proc: false, wantRun: true, wantTab: true},
+		{name: "process fallback when tab missing", tabBusy: false, tabExists: false, proc: true, wantRun: true, wantTab: true},
+		{name: "idle tab without process", tabBusy: false, tabExists: true, proc: false, wantRun: false, wantTab: true},
+		{name: "nothing running", tabBusy: false, tabExists: false, proc: false, wantRun: false, wantTab: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotRun, gotTab := resolveRunningState(tc.tabBusy, tc.tabExists, tc.proc)
+			if gotRun != tc.wantRun || gotTab != tc.wantTab {
+				t.Errorf("resolveRunningState(%v, %v, %v) = (%v, %v), want (%v, %v)",
+					tc.tabBusy, tc.tabExists, tc.proc, gotRun, gotTab, tc.wantRun, tc.wantTab)
+			}
+			// The fallback must keep hot-reload triggering when the file
+			// changed even if Terminal tab detection missed the tab.
+			if gotRun && !shouldTriggerHotReload(true, gotRun, true, gotTab) {
+				t.Errorf("expected hot-reload to trigger when running with changed file")
+			}
+		})
 	}
 }

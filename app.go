@@ -220,15 +220,19 @@ func (a *App) GetScriptRunningStatus() ([]ScriptRunningStatus, error) {
 
 	running, err := GetRunningMadoScriptIDs()
 	if err != nil {
-		log.Printf("status: could not query Terminal tabs: %v", err)
-		return nil, err
+		log.Printf("status: could not query Terminal tabs: %v — falling back to process detection", err)
+		running = make(map[string]bool)
 	}
 
 	statuses := make([]ScriptRunningStatus, len(scripts))
 	for i, script := range scripts {
+		isRunning := running[script.ID]
+		if !isRunning {
+			isRunning = isTargetProcessRunning(resolveScriptTargetFile(script))
+		}
 		statuses[i] = ScriptRunningStatus{
 			ID:      script.ID,
-			Running: running[script.ID],
+			Running: isRunning,
 		}
 	}
 
