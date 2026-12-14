@@ -74,6 +74,7 @@ const dictionaries: Record<Locale, Dictionary> = {
     hotReloadDesc: "Cierra y reinicia la consola si el script o binario se modifica (revisa cada 10s).",
     hotReloadOff: "Hot reload desactivado para este proceso.",
     hotReloadOn: "Hot reload activado para este proceso.",
+    hotReloadRestarted: "Hot reload reinició este proceso.",
     language: "Idioma",
     loading: "Cargando configuración...",
     macStartup: "Abrir al iniciar macOS",
@@ -122,6 +123,7 @@ const dictionaries: Record<Locale, Dictionary> = {
     hotReloadDesc: "Close and restart the console if the script or binary file is modified (checked every 10s).",
     hotReloadOff: "Hot reload disabled for this process.",
     hotReloadOn: "Hot reload enabled for this process.",
+    hotReloadRestarted: "Hot reload restarted this process.",
     language: "Language",
     loading: "Loading configuration...",
     macStartup: "Open at macOS startup",
@@ -183,7 +185,8 @@ const appRoot = root;
 let noticeTimer: ReturnType<typeof setTimeout> | null = null;
 let armedNotice = "";
 let runningStatusTimer: ReturnType<typeof setInterval> | null = null;
-const RUNNING_STATUS_INTERVAL_MS = 30_000;
+const RUNNING_STATUS_INTERVAL_MS = 5_000;
+let hotReloadSubscribed = false;
 
 async function load(): Promise<void> {
   state.loading = true;
@@ -1087,7 +1090,32 @@ function syncRunningStatusPoll(): void {
   });
 }
 
+function subscribeHotReloadEvents(): void {
+  if (hotReloadSubscribed) {
+    return;
+  }
+  hotReloadSubscribed = true;
+
+  try {
+    window.runtime?.EventsOn?.("hot-reload-triggered", (scriptId: unknown) => {
+      const id = String(scriptId ?? "");
+      const script = state.scripts.find((item) => item.id === id);
+      const label = script?.name ? `↻ ${script.name}` : "↻ hot reload";
+      state.notice = `${label}: ${t("hotReloadRestarted")}`;
+      state.error = "";
+      // The watcher already restarted this id; refresh every badge so the
+      // user sees the per-script check result right away instead of waiting
+      // for the next 5s poll.
+      void refreshRunningStatus();
+      render();
+    });
+  } catch {
+    // Backend events unavailable (browser preview); polling still covers it.
+  }
+}
+
 window.addEventListener("focus", () => syncRunningStatusPoll());
 document.addEventListener("visibilitychange", () => syncRunningStatusPoll());
 
+subscribeHotReloadEvents();
 void load();

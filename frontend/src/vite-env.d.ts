@@ -10,5 +10,6 @@ interface Window {
     Quit?: () => void;
     WindowHide?: () => void;
     WindowShow?: () => void;
+    EventsOn?: (eventName: string, callback: (...data: unknown[]) => void) => () => void;
   };
 }
