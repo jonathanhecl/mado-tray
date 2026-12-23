@@ -12,13 +12,17 @@ Built with Go, Wails, and a lightweight TypeScript frontend.
 
 ## Features
 
-- Reads configuration from `~/.config/mado-tray/config.json`.
+- Reads configuration from `~/Library/Application Support/mado-tray/config.json`.
 - Automatically runs all scripts with `is_active: true` when the app starts.
 - Opens processes in Terminal.app using AppleScript instead of hiding them in the background.
+- Stops previous instances of a process before re-running or hot-reloading it.
+- Detects live running status via open Terminal.app tabs, with process-detection fallback if tab queries fail.
+- Supports **per-script hot reload** (watches modified scripts/binaries every 10s, handles macOS signing/permissions, auto-recovers failed restarts, and notifies the UI).
 - Lets you create, edit, delete, enable, or disable processes from the UI.
 - Separate **Path** and **Arguments** fields, plus a native file picker to choose scripts or executables.
 - Includes a **Run now** button to launch any process manually.
-- Dark, minimalist UI with a fixed title bar (`MadoTray`, settings, close).
+- Displays stamped build metadata (`version`, `commit`, `build_date`) in the footer and **Options** modal.
+- Dark, minimalist UI with a fixed title bar (`MadoTray`, reload, options, close).
 - Supports English and Spanish; language lives in the **Options** modal (⚙).
 - Includes an **Open at macOS startup** switch inside Options to register or remove `Mado-Tray.app` from login items.
 - Uses a frameless floating panel controlled from the menu bar.
@@ -63,6 +67,20 @@ wails dev
 
 In development mode, the **Open at macOS startup** option may show a message indicating that there is no final `.app` bundle yet. That control is intended to work from the packaged app.
 
+Test the packaged `.app` locally with visible logs (including hot-reload output):
+
+```sh
+./run.sh           # Stops any previous instance and runs in the foreground
+./run.sh --build   # Rebuilds with build.sh (stamping version info), then runs
+./run.sh --open    # Launches detached via `open` (no terminal logs)
+```
+
+Run Go unit tests:
+
+```sh
+go test ./...
+```
+
 ## Process Configuration
 
 You can manage processes from the UI:
@@ -71,59 +89,72 @@ You can manage processes from the UI:
 2. Fill in **Name**, **Path**, and optionally **Arguments**.
 3. Use **Browse** to pick a script or executable from the system file dialog.
 4. Enable **Active on startup** if you want it to run when Mado-Tray opens.
-5. Save the process.
-6. Use **Edit** or **Delete** on each process whenever you need to change it.
+5. Enable **Hot reload** if you want Mado-Tray to restart the process when its file changes (also toggleable directly on each process card).
+6. Save the process.
+7. Use **Edit** or **Delete** on each process whenever you need to change it.
 
-The configuration also lives as an editable JSON file at:
+The configuration also lives as an editable JSON file at (resolved via Go's `os.UserConfigDir()`):
 
 ```text
-~/.config/mado-tray/config.json
+~/Library/Application Support/mado-tray/config.json
 ```
 
 If the file does not exist, Mado-Tray creates it with an initial example:
 
 ```json
-[
-  {
-    "id": "example",
-    "name": "Example script",
-    "path": "/path/to/your/script.sh",
-    "args": "",
-    "is_active": false
-  }
-]
+{
+  "scripts": [
+    {
+      "id": "example",
+      "name": "Example script",
+      "path": "/path/to/your/script.sh",
+      "is_active": false
+    }
+  ]
+}
 ```
 
 Fields:
 
-- `id`: unique process identifier.
-- `name`: display name in the UI.
-- `path`: absolute path to the script or executable.
-- `args`: optional arguments passed to the command (for example `--port 3000`).
-- `is_active`: when `true`, Mado-Tray opens it automatically on startup.
+| Field | Description |
+|-------|-------------|
+| `id` | Unique process identifier. |
+| `name` | Display name in the UI. |
+| `path` | Absolute path to the script or executable. |
+| `args` | Optional arguments passed to the command (for example `--port 3000`). |
+| `is_active` | When `true`, Mado-Tray opens it automatically on startup. |
+| `hot_reload` | When `true`, restarts the process automatically when its file changes on disk. |
 
 Real example:
 
 ```json
-[
-  {
-    "id": "api-local",
-    "name": "API local",
-    "path": "/Users/your_user/Projects/api/start.sh",
-    "args": "--port 3000",
-    "is_active": true
-  },
-  {
-    "id": "worker",
-    "name": "Worker",
-    "path": "/Users/your_user/Projects/worker/run.sh",
-    "args": "",
-    "is_active": false
-  }
-]
+{
+  "scripts": [
+    {
+      "id": "api-local",
+      "name": "API local",
+      "path": "/Users/your_user/Projects/api/start.sh",
+      "args": "--port 3000",
+      "is_active": true,
+      "hot_reload": true
+    },
+    {
+      "id": "worker",
+      "name": "Worker",
+      "path": "/Users/your_user/Projects/worker/run.sh",
+      "args": "",
+      "is_active": false,
+      "hot_reload": false
+    }
+  ]
+}
 ```
 
-If an older config stored arguments inside `path`, Mado-Tray splits them into `path` and `args` automatically on load.
+Backward compatibility on load:
+
+- Legacy top-level JSON arrays (`[ ... ]`) are supported automatically.
+- Legacy global `"hot_reload": true` configs are migrated to each script entry.
+- Older configs that stored arguments inside `path` are split into `path` and `args` automatically.
 
 The script must have executable permissions:
 
@@ -160,16 +191,24 @@ If you move the `.app` after registering it, disable and enable the switch again
 
 ## Hot Reload
 
-From the UI, open **Options** (⚙) and use the **Hot reload** switch.
+Hot reload is configured **per process** using the **Hot reload** toggle on each process card or inside the **Add / Edit process** form.
 
-When enabled, Mado-Tray checks the scripts and binary files of currently running processes every 10 seconds. If any file is updated or recompiled on disk, Mado-Tray automatically closes the active Terminal.app console for that process and restarts it with the configured arguments.
+When enabled for a process:
+
+- Mado-Tray polls the target script or binary every **10 seconds**.
+- When a file change is detected, it waits for writes to stabilize on disk before restarting.
+- Before launching updated executables on macOS, it strips extended attributes (`xattr -cr`), ad-hoc signs Mach-O binaries (`codesign`, leaving scripts untouched), ensures `+x` permissions, and refreshes the watcher baseline to avoid spurious reload loops.
+- It stops previous instances of the process, closes its active Terminal.app console, and restarts it with the configured arguments.
+- If a restart fails, an automatic recovery loop retries every 10 seconds.
+- If Terminal.app tab queries fail, status checks fall back to process detection and log watcher errors.
+- The UI displays a notification when hot reload restarts a process.
 
 ## Build
 
-Build the app:
+Recommended local build script (stamps `Version`, `Commit`, and `BuildDate` via `-ldflags`, updates the `.app` timestamp for Finder, copies `scripts/fix-permissions.sh` alongside the bundle, and offers to launch the app):
 
 ```sh
-npm run build:app
+./build.sh
 ```
 
 The output is:
@@ -178,13 +217,21 @@ The output is:
 build/bin/Mado-Tray.app
 ```
 
-The build script runs `npm install`, `go mod tidy`, `npm run build`, and `wails build`, then verifies that the final `.app` bundle exists.
-
-You can also run Wails directly if you only need the packaging step:
+Alternative build commands:
 
 ```sh
-wails build
+npm run build:app   # Runs scripts/build-app.sh (npm install, go mod tidy, frontend build, wails build)
+wails build         # Packaging step only (without stamped version ldflags)
 ```
+
+### Installing on a Test Mac
+
+`build.sh` copies `scripts/fix-permissions.sh` next to `Mado-Tray.app` inside `build/bin/`. On a test Mac, keep the script in the same folder as `Mado-Tray.app` and run or double-click it to:
+
+1. Remove the Gatekeeper quarantine attribute.
+2. Ensure execute permission on `Contents/MacOS/Mado-Tray`.
+3. Copy `Mado-Tray.app` to `/Applications` (prompts for password).
+4. Launch the installed app.
 
 The app icon is generated from `build/appicon.png`. macOS may cache icons; if the bundle icon does not update immediately after a rebuild, move the `.app` or restart Finder.
 
@@ -199,32 +246,45 @@ This keeps Mado-Tray out of the Dock and makes it live primarily in the menu bar
 
 ## Publishing on GitHub
 
-You can publish a release directly using:
+Publish a release with:
 
 ```sh
-./release.sh
+./release.sh              # Interactive: suggests the next patch version as default
+./release.sh v1.0.6       # Specify an explicit version (leading 'v' is optional)
+./release.sh v1.0.6 -f    # Force/override an existing tag and GitHub release (--force)
 ```
 
-The script will guide you step by step:
-1. Displays the latest created git tag.
-2. Prompts for the new version/tag (e.g. `v1.0.3`) and your GitHub token.
-3. Compiles the app and packages it into `releases/Mado-Tray-<version>.zip`.
-4. Asks for confirmation before publishing.
-5. Creates the git tag, pushes it to `origin`, creates the GitHub Release, and uploads the `.zip` binary asset.
+Before running the pipeline, the script verifies the Git repository, clean working tree, current branch, GitHub `origin` remote, suggests the next patch tag (e.g. `v1.0.5` → `v1.0.6`), checks for existing local/remote tags, asks for `GITHUB_TOKEN` upfront (if not already set), and requests confirmation.
+
+Then it runs 5 steps:
+
+1. `[1/5]` Runs `go vet ./...` and `go test -count=1 ./...`.
+2. `[2/5]` Installs frontend deps, builds frontend + `Mado-Tray.app` via Wails with stamped `-ldflags`, updates the bundle timestamp, and packages `releases/Mado-Tray-<version>.zip` with `ditto`.
+3. `[3/5]` Creates an annotated git tag and pushes both the branch and tag to `origin` (rolling back the local tag if the push fails in non-force mode).
+4. `[4/5]` Creates (or replaces with `--force`) the GitHub Release with `generate_release_notes: true`, automatically appending release notes and the **`Full Changelog:`** compare link between versions.
+5. `[5/5]` Uploads the `.zip` asset and prints the release and download URLs.
 
 ## Structure
 
 ```text
 .
 ├── app.go                 # Methods exposed to Wails
-├── config.go              # config.json read/write logic
-├── hotreload.go           # Hot reload watcher (10s file checker & restarter)
-├── runner.go              # Visible execution in Terminal.app
+├── config.go              # config.json read/write logic & migrations
+├── config_test.go         # Unit tests for config loading & persistence
+├── hotreload.go           # Per-script hot reload watcher, signing & recovery
+├── hotreload_test.go      # Unit tests for hot reload behavior
+├── runner.go              # Visible execution in Terminal.app & process cleanup
+├── runner_test.go         # Unit tests for runner & executable preparation
 ├── startup.go             # macOS login item support
+├── version.go             # Build-time metadata (Version, Commit, BuildDate)
 ├── tray_darwin.m          # Menu bar icon and native menu
 ├── main.go                # Wails, window, and menu bar setup
-├── build.sh               # Quick local build script
-├── release.sh             # GitHub release automation script
+├── build.sh               # Local build script (stamps version & copies helper)
+├── run.sh                 # Local test runner with visible foreground logs
+├── release.sh             # 5-step GitHub release automation script
+├── scripts/
+│   ├── build-app.sh       # Alternative build script (npm run build:app)
+│   └── fix-permissions.sh # Helper to clear quarantine & install on test Macs
 ├── build/
 │   ├── appicon.png        # App icon source (shoji window)
 │   └── darwin/Info.plist
